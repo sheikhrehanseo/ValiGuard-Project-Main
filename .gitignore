@@ -29,7 +29,7 @@ data/valiguard.db
 *.db
 valiguard.db
 backups/
-
+docs/
 # QIE Validator
 validator_wallet_info.txt
 validator_output*.txt
