@@ -15,6 +15,7 @@ import sys
 import json
 import time
 import logging
+import threading
 from datetime import datetime, timedelta
 from functools import wraps
 from typing import Dict, Any, Optional, List
@@ -36,6 +37,7 @@ from pythonjsonlogger import jsonlogger
 import requests
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import joinedload, selectinload
 
 # Import QIE node manager
 from backend.qie_node_manager import QIENodeManager
@@ -67,12 +69,13 @@ from auth.routes import register_auth_routes
 
 # Canonical 4-tier severity scale (single source of truth)
 from core.severity import (
+    ALERTING_TIERS,
     SEVERITY_TIERS,
     is_alerting_severity,
     SEVERITY_THRESHOLDS,
     severity_from_score as _canonical_severity_from_score,
 )
-from core.scoring import score_and_persist_transaction
+from core.scoring import score_and_persist_transaction, _truncate_text
 from socket_manager import SocketManager
 
 # ===== CONFIGURATION =====
@@ -88,9 +91,39 @@ socket_manager = SocketManager(app)
 socketio = socket_manager.socketio
 
 
+def _dispatch_webhook(payload: Dict[str, Any]) -> None:
+    """Fire configured WEBHOOK_URL asynchronously on a non-blocking daemon thread."""
+    if not WEBHOOK_URL:
+        return
+
+    def _post():
+        try:
+            requests.post(WEBHOOK_URL, json=payload, timeout=5)
+        except Exception as exc:  # noqa: BLE001
+            logger.error(f"Webhook error: {exc}")
+
+    threading.Thread(
+        target=_post, name="valiguard-webhook", daemon=True
+    ).start()
+
+
 def _emit_transaction_events(tx: Dict[str, Any]) -> None:
     """Publish a transaction after its persistence transaction commits."""
     socket_manager.emit_transaction(tx)
+    if (
+        tx.get("alert_id") is not None
+        and not tx.get("is_resolved")
+        and is_alerting_severity(str(tx.get("severity") or "low"))
+    ):
+        _dispatch_webhook({
+            "event": "new_alert",
+            "alert_id": tx.get("alert_id"),
+            "transaction_hash": tx.get("tx_hash"),
+            "severity": tx.get("severity"),
+            "anomaly_score": tx.get("anomaly_score"),
+            "reason": tx.get("reason"),
+            "timestamp": tx.get("alert_created_at") or tx.get("timestamp"),
+        })
 
 
 # Configuration
@@ -119,22 +152,34 @@ logger = setup_logging()
 
 # ===== RATE LIMITING =====
 request_counts = defaultdict(list)
+_rate_limit_lock = threading.Lock()
 
 
 def check_rate_limit(client_id: str) -> bool:
-    """Check if client is within rate limit."""
+    """Thread-safe sliding-window check with empty client key pruning."""
     now = time.time()
     cutoff = now - 60  # 1 minute window
-    
-    request_counts[client_id] = [
-        req_time for req_time in request_counts[client_id] if req_time > cutoff
-    ]
-    
-    if len(request_counts[client_id]) >= RATE_LIMIT:
-        return False
-    
-    request_counts[client_id].append(now)
-    return True
+    client_key = client_id or "anonymous"
+
+    with _rate_limit_lock:
+        recent = [req_time for req_time in request_counts.get(client_key, ()) if req_time > cutoff]
+        if len(recent) >= RATE_LIMIT:
+            request_counts[client_key] = recent
+            return False
+
+        recent.append(now)
+        request_counts[client_key] = recent
+
+        if len(request_counts) > 1000:
+            stale_keys = [
+                key
+                for key, times in request_counts.items()
+                if key != client_key and not any(t > cutoff for t in times)
+            ]
+            for key in stale_keys:
+                request_counts.pop(key, None)
+
+        return True
 
 
 def require_api_key(f):
@@ -207,7 +252,7 @@ class BroadcastTransactionRequest(BaseModel):
 
 
 class AnomalyReportRequest(BaseModel):
-    """Anomaly alert request."""
+    """Anomaly alert request (FR4 restricts alerts to Critical, High, Medium)."""
     transaction_hash: str
     severity: str
     reason: str
@@ -217,9 +262,9 @@ class AnomalyReportRequest(BaseModel):
     @classmethod
     def validate_severity(cls, value: str) -> str:
         normalized = value.lower()
-        if normalized not in SEVERITY_TIERS:
+        if normalized not in ALERTING_TIERS:
             raise ValueError(
-                "severity must be one of: " + ", ".join(SEVERITY_TIERS)
+                "severity must be one of: " + ", ".join(ALERTING_TIERS)
             )
         return normalized
 
@@ -230,6 +275,8 @@ class ValidationRequest(BaseModel):
     source_chain: str
     dest_chain: str
     amount: float = Field(gt=0)
+    sender: Optional[str] = None
+    receiver: Optional[str] = None
     timestamp: datetime = Field(default_factory=datetime.utcnow)
 
 
@@ -574,11 +621,35 @@ def query_account_balance(address):
 @rate_limit
 @require_auth
 def broadcast_qie_transaction():
-    """Broadcast transaction to QIE network."""
+    """Broadcast signed EVM hex (MetaMask) or Cosmos transaction to QIE network."""
     request_id = generate_request_id()
-    
+
     try:
-        validated, error = validate_request_data(request.json, BroadcastTransactionRequest)
+        payload = request.get_json(silent=True) or {}
+        raw_tx = payload.get("raw_tx")
+        if isinstance(raw_tx, str) and raw_tx.strip():
+            raw_hex = raw_tx.strip()
+            if not raw_hex.startswith(("0x", "0X")) or len(raw_hex) < 4:
+                return error_response(
+                    "raw_tx must be a valid 0x-prefixed signed EVM transaction",
+                    "VALIDATION_ERROR",
+                    request_id,
+                    400,
+                )
+            try:
+                int(raw_hex[2:], 16)
+            except ValueError:
+                return error_response(
+                    "raw_tx contains non-hex characters",
+                    "VALIDATION_ERROR",
+                    request_id,
+                    400,
+                )
+            result = qie_manager.broadcast_transaction({"raw_tx": raw_hex})
+            logger.info(f"EVM transaction broadcast: {result.get('hash')}")
+            return jsonify(success_response(result, request_id)), 200
+
+        validated, error = validate_request_data(payload, BroadcastTransactionRequest)
         if error:
             return error
         
@@ -632,8 +703,8 @@ def validate_cross_chain():
                     source_chain=validated.source_chain,
                     destination_chain=validated.dest_chain,
                     value=float(validated.amount),
-                    sender="unknown",
-                    receiver="unknown",
+                    sender=validated.sender or "unknown",
+                    receiver=validated.receiver or "unknown",
                     timestamp=validated.timestamp,
                     status=TransactionStatus.PENDING,
                 )
@@ -710,7 +781,7 @@ def get_anomaly_score():
                 return error_response("Transaction already ingested; use its stored score", "DUPLICATE_TX_HASH", request_id, 409)
 
         if ingestion_worker is not None:
-            normalized = ingestion_worker.process_raw_transaction({
+            raw_payload = {
                 "hash": tx_data["transaction_hash"],
                 "source_chain": tx_data.get("source_chain", "QIE"),
                 "destination_chain": tx_data.get(
@@ -719,7 +790,10 @@ def get_anomaly_score():
                 "amount": tx_data.get("amount", tx_data.get("value", 0.0)),
                 "sender": tx_data.get("sender", tx_data.get("from_address", "unknown")),
                 "receiver": tx_data.get("receiver", tx_data.get("to_address", "unknown")),
-            })
+            }
+            if tx_data.get("timestamp") is not None:
+                raw_payload["timestamp"] = tx_data.get("timestamp")
+            normalized = ingestion_worker.process_raw_transaction(raw_payload)
             if normalized is None:
                 return error_response(
                     f"Transaction hash already exists: {tx_data['transaction_hash']}",
@@ -738,7 +812,8 @@ def get_anomaly_score():
                 "transaction_hash": normalized["tx_hash"],
                 "anomaly_score": normalized["anomaly_score"],
                 "severity": normalized["severity"],
-                "model_confidence": None,
+                "model_confidence": normalized.get("confidence"),
+                "inference_latency_ms": normalized.get("inference_latency_ms"),
                 "reason": normalized.get("reason"),
                 "transaction_id": transaction_id,
                 "alert_id": normalized.get("alert_id"),
@@ -814,28 +889,89 @@ def get_anomaly_score():
 @rate_limit
 @require_auth
 def get_transaction_history():
-    """Get paginated transaction validation history ordered chronologically."""
+    """Get paginated transaction validation history ordered chronologically with optional audit filters."""
     request_id = generate_request_id()
-    
-    limit = int(request.args.get("limit", 15))
-    offset = int(request.args.get("offset", 0))
-    
+
+    severity_filter = request.args.get("severity")
+    if severity_filter and severity_filter.lower() not in SEVERITY_TIERS:
+        return error_response("Invalid severity filter", "INVALID_SEVERITY", request_id, 400)
+
+    flagged_raw = request.args.get("flagged")
+    flagged_filter = None
+    if flagged_raw is not None:
+        if flagged_raw.lower() not in ("true", "false"):
+            return error_response("flagged must be true or false", "INVALID_FILTER", request_id, 400)
+        flagged_filter = flagged_raw.lower() == "true"
+
+    try:
+        from_date = _parse_alert_datetime(request.args.get("from"), "from")
+        to_date = _parse_alert_datetime(request.args.get("to"), "to")
+        limit = int(request.args.get("limit", 15))
+        offset = int(request.args.get("offset", 0))
+    except ValueError as exc:
+        return error_response(str(exc), "INVALID_PAGINATION", request_id, 400)
+
+    if limit < 1 or limit > 100 or offset < 0:
+        return error_response(
+            "limit must be 1-100 and offset must be non-negative",
+            "INVALID_PAGINATION",
+            request_id,
+            400,
+        )
+    if from_date and to_date and from_date > to_date:
+        return error_response("from must be earlier than to", "INVALID_DATE_RANGE", request_id, 400)
+
     with db_manager.get_session() as session:
-        query = session.query(Transaction).order_by(
+        query = session.query(Transaction).options(selectinload(Transaction.anomalies))
+
+        if severity_filter:
+            sev_lower = severity_filter.lower()
+            min_score = SEVERITY_THRESHOLDS[sev_lower]
+            upper_bounds = {"low": 40.0, "medium": 60.0, "high": 80.0}
+            query = query.filter(
+                Transaction.anomaly_score.isnot(None),
+                Transaction.anomaly_score >= min_score,
+            )
+            if sev_lower in upper_bounds:
+                query = query.filter(Transaction.anomaly_score < upper_bounds[sev_lower])
+        if flagged_filter is not None:
+            query = query.filter(Transaction.is_flagged.is_(flagged_filter))
+        if request.args.get("tx_hash"):
+            query = query.filter(Transaction.tx_hash.ilike(f"%{request.args['tx_hash'].strip()}%"))
+        if request.args.get("source_chain"):
+            query = query.filter(Transaction.source_chain == request.args["source_chain"].strip())
+        if from_date:
+            query = query.filter(Transaction.timestamp >= from_date)
+        if to_date:
+            if len(request.args.get("to", "")) == 10:
+                to_date = to_date + timedelta(days=1) - timedelta(microseconds=1)
+            query = query.filter(Transaction.timestamp <= to_date)
+
+        query = query.order_by(
             Transaction.timestamp.desc(),
             Transaction.id.desc(),
         )
         total = int(query.count() or 0)
         transactions = query.offset(offset).limit(limit).all()
-        history = [tx.to_dict() for tx in transactions]
-    
+        history = []
+        for tx in transactions:
+            item = tx.to_dict()
+            latest_anomaly = max(
+                tx.anomalies,
+                key=lambda det: det.detected_at or datetime.min,
+                default=None,
+            )
+            item["reason"] = latest_anomaly.reason if latest_anomaly else None
+            item["model_confidence"] = latest_anomaly.confidence if latest_anomaly else None
+            history.append(item)
+
     data = {
         "total": total,
         "limit": limit,
         "offset": offset,
         "transactions": history
     }
-    
+
     return jsonify(success_response(data, request_id)), 200
 
 
@@ -860,14 +996,16 @@ def send_anomaly_alert():
         }
         
         alert_id = None
+        alert_created_at = None
+        tx_anomaly_score = None
+        safe_message = _truncate_text(validated.reason, 500) or "Manual anomaly alert"
         try:
             with db_manager.get_session() as session:
                 tx = session.query(Transaction).filter_by(tx_hash=validated.transaction_hash).first()
                 if tx is None:
-                    bridge = get_or_create_bridge(session, address=None, chain_name="QIE")
                     tx = Transaction(
                         tx_hash=validated.transaction_hash,
-                        bridge_id=bridge.id,
+                        bridge_id=None,
                         source_chain="QIE",
                         destination_chain="unknown",
                         value=0.0,
@@ -883,11 +1021,13 @@ def send_anomaly_alert():
                     transaction_id=tx.id,
                     alert_type=AlertType.ANOMALY,
                     severity=severity_enum(validated.severity),
-                    message=validated.reason,
+                    message=safe_message,
                 )
                 session.add(alert)
                 session.flush()
                 alert_id = alert.id
+                tx_anomaly_score = tx.anomaly_score
+                alert_created_at = alert.created_at.isoformat() if alert.created_at else None
         except IntegrityError:
             return error_response(
                 f"Transaction hash already exists: {validated.transaction_hash}",
@@ -897,12 +1037,19 @@ def send_anomaly_alert():
             )
         
         logger.warning(f"Alert sent and persisted (alert_id={alert_id}): {alert_data}")
-        
-        if WEBHOOK_URL:
-            try:
-                requests.post(WEBHOOK_URL, json=alert_data, timeout=5)
-            except Exception as e:
-                logger.error(f"Webhook error: {e}")
+
+        socket_manager.emit_alert({
+            "id": alert_id,
+            "alert_id": alert_id,
+            "tx_hash": validated.transaction_hash,
+            "severity": validated.severity,
+            "anomaly_score": tx_anomaly_score,
+            "reason": safe_message,
+            "message": safe_message,
+            "is_resolved": False,
+            "timestamp": alert_created_at or alert_data["timestamp"],
+        })
+        _dispatch_webhook({**alert_data, "alert_id": alert_id, "message": safe_message})
         
         return jsonify(success_response({"alert_id": alert_id or request_id, "sent": True}, request_id)), 200
     
@@ -951,7 +1098,11 @@ def get_alerts():
         return error_response("from must be earlier than to", "INVALID_DATE_RANGE", request_id, 400)
 
     with db_manager.get_session() as session:
-        query = session.query(Alert).join(Transaction)
+        query = (
+            session.query(Alert)
+            .join(Transaction)
+            .options(joinedload(Alert.transaction).selectinload(Transaction.anomalies))
+        )
         if severity:
             query = query.filter(Alert.severity == SeverityLevel(severity.lower()))
         if from_date:
@@ -969,18 +1120,26 @@ def get_alerts():
         rows = query.order_by(Alert.created_at.desc(), Alert.id.desc()).offset(offset).limit(limit).all()
         items = []
         for alert in rows:
+            tx = alert.transaction
             anomaly = max(
-                alert.transaction.anomalies,
+                tx.anomalies,
                 key=lambda item: item.detected_at or datetime.min,
                 default=None,
             )
             item = alert.to_dict()
             item.update({
                 "alert_id": alert.id,
-                "tx_hash": alert.transaction.tx_hash,
+                "tx_hash": tx.tx_hash,
+                "sender": tx.sender,
+                "receiver": tx.receiver,
+                "value": tx.value,
+                "asset_symbol": tx.asset_symbol,
+                "source_chain": tx.source_chain,
+                "destination_chain": tx.destination_chain,
                 "reason": anomaly.reason if anomaly else None,
-                "anomaly_score": anomaly.anomaly_score if anomaly else alert.transaction.anomaly_score,
+                "anomaly_score": anomaly.anomaly_score if anomaly else tx.anomaly_score,
                 "model_confidence": anomaly.confidence if anomaly else None,
+                "features_used": anomaly.features_used if anomaly else None,
             })
             items.append(item)
 
@@ -1039,7 +1198,12 @@ def resolve_alerts_bulk():
     resolved_at = datetime.utcnow()
     resolved_payloads = []
     with db_manager.get_session() as session:
-        alerts = session.query(Alert).filter(Alert.id.in_(alert_ids), Alert.is_resolved.is_(False)).all()
+        alerts = (
+            session.query(Alert)
+            .options(joinedload(Alert.transaction))
+            .filter(Alert.id.in_(alert_ids), Alert.is_resolved.is_(False))
+            .all()
+        )
         for alert in alerts:
             alert.is_resolved = True
             alert.resolved_at = resolved_at
@@ -1097,7 +1261,7 @@ def get_daily_stats():
     try:
         target_date = datetime.strptime(date_str, "%Y-%m-%d")
     except ValueError:
-        return jsonify(error_response("Invalid date format. Use YYYY-MM-DD.", "INVALID_DATE", request_id, 400)), 400
+        return error_response("Invalid date format. Use YYYY-MM-DD.", "INVALID_DATE", request_id, 400)
 
     next_date = target_date + timedelta(days=1)
 
@@ -1389,6 +1553,19 @@ def get_validator_stats():
         active_stake = sum(
             float(v.stake_amount or 0) for v in top_validators_rows if v.is_active
         )
+        tx_counts_by_sender = dict(
+            session.query(Transaction.sender, func.count(Transaction.id))
+            .filter(Transaction.sender.isnot(None))
+            .group_by(Transaction.sender)
+            .all()
+        )
+        alert_counts_by_sender = dict(
+            session.query(Transaction.sender, func.count(Alert.id))
+            .join(Alert, Alert.transaction_id == Transaction.id)
+            .filter(Transaction.sender.isnot(None))
+            .group_by(Transaction.sender)
+            .all()
+        )
         top_validators = []
         for v in top_validators_rows:
             stake = float(v.stake_amount or 0)
@@ -1405,14 +1582,8 @@ def get_validator_stats():
             voting_power_source = (
                 "rpc" if v.address.lower() in chain_voting_power else "db"
             )
-            tx_count = int(session.query(Transaction).filter(
-                Transaction.sender == v.address
-            ).count() or 0)
-            alert_count = int(session.query(Alert).join(
-                Transaction, Alert.transaction_id == Transaction.id
-            ).filter(
-                Transaction.sender == v.address
-            ).count() or 0)
+            tx_count = int(tx_counts_by_sender.get(v.address, 0) or 0)
+            alert_count = int(alert_counts_by_sender.get(v.address, 0) or 0)
             top_validators.append({
                 "address": v.address,
                 "name": v.name,
@@ -1449,6 +1620,28 @@ ingestion_worker = None
 _background_services_started = False
 
 
+def _hydrate_ml_baselines(limit: int = 1000) -> int:
+    """Seed anomaly_model rolling histories from recent DB transactions at startup."""
+    if not hasattr(anomaly_model, "hydrate_from_transactions"):
+        return 0
+    try:
+        with db_manager.get_session() as session:
+            recent = (
+                session.query(Transaction)
+                .order_by(Transaction.timestamp.desc(), Transaction.id.desc())
+                .limit(limit)
+                .all()
+            )
+            recent.reverse()
+            hydrated = anomaly_model.hydrate_from_transactions(recent)
+        if hydrated:
+            logger.info("Hydrated ML rolling baselines with %d transaction(s)", hydrated)
+        return hydrated
+    except SQLAlchemyError as exc:
+        logger.warning("Skipping ML baseline hydration: %s", exc)
+        return 0
+
+
 def start_background_services() -> None:
     """Start import-time background services after module initialization."""
     global ingestion_worker, _background_services_started
@@ -1467,6 +1660,8 @@ def start_background_services() -> None:
     if _is_reloader_parent:
         logger.info("Ingestion worker deferred to Werkzeug reloader child process")
         return
+
+    _hydrate_ml_baselines()
 
     ingestion_worker = IngestionWorker(
         node_manager=qie_manager,

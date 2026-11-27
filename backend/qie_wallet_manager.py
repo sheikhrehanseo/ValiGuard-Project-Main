@@ -25,6 +25,11 @@ from pathlib import Path
 from typing import Dict, Any, Optional, List
 import logging
 
+try:
+    from qie_node_manager import QIENodeManager
+except ImportError:
+    from backend.qie_node_manager import QIENodeManager
+
 # Setup logging
 logging.basicConfig(
     level=logging.INFO,
@@ -36,23 +41,47 @@ logger = logging.getLogger('qie_wallet_manager')
 class QIEWalletManager:
     """Manager for QIE validator wallet operations"""
     
-    def __init__(self, home: Optional[str] = None):
+    def __init__(
+        self,
+        home: Optional[str] = None,
+        use_rpc_fallback: bool = True,
+        rpc_url: Optional[str] = None,
+        evm_rpc_url: Optional[str] = None,
+    ):
         """
         Initialize wallet manager
         
         Args:
             home: QIE home directory (default: ~/.qieMainnetNode)
+            use_rpc_fallback: Allow RPC/Cosmos REST/EVM fallback when local qied is absent
+            rpc_url: Optional Tendermint RPC URL override
+            evm_rpc_url: Optional EVM JSON-RPC URL override
         """
-        self.home = home or os.path.expanduser('~/.qieMainnetNode')
-        self.qied_binary = os.path.expanduser('~/.qie/qied')
-        
-        # Validate setup
-        if not os.path.exists(self.qied_binary):
-            raise FileNotFoundError(f"QIE binary not found: {self.qied_binary}")
-        if not os.path.exists(self.home):
+        self.home = os.path.expanduser(home or os.getenv('QIE_HOME', '~/.qieMainnetNode'))
+        self.qied_binary = os.path.expanduser(os.getenv('QIED_BINARY', '~/.qie/qied'))
+        self.use_rpc_fallback = use_rpc_fallback
+        self.rpc_url = rpc_url or os.getenv('QIE_RPC_URL', 'http://localhost:26657')
+        self.evm_rpc_url = evm_rpc_url or os.getenv('QIE_EVM_RPC_URL', 'http://localhost:8545')
+        self.has_qied = os.path.exists(self.qied_binary) and os.path.exists(self.home)
+
+        if not self.has_qied and not self.use_rpc_fallback:
+            if not os.path.exists(self.qied_binary):
+                raise FileNotFoundError(f"QIE binary not found: {self.qied_binary}")
             raise FileNotFoundError(f"QIE home not found: {self.home}")
-        
-        logger.info(f"Initialized with home: {self.home}")
+
+        if self.has_qied:
+            logger.info(f"Initialized with local qied home: {self.home}")
+        else:
+            logger.info("Local qied unavailable; using QIE RPC/REST/MetaMask fallback mode")
+
+    def _get_node_manager(self) -> QIENodeManager:
+        """Create QIENodeManager configured for fallback queries."""
+        return QIENodeManager(
+            rpc_url=self.rpc_url,
+            evm_rpc_url=self.evm_rpc_url,
+            qie_home=self.home,
+            qied_binary=self.qied_binary,
+        )
     
     def _run_qied(self, *args) -> Dict[str, Any]:
         """
@@ -64,6 +93,10 @@ class QIEWalletManager:
         Returns:
             Command output as dict/string
         """
+        if not self.has_qied:
+            raise FileNotFoundError(
+                f"Local qied binary/home unavailable ({self.qied_binary} / {self.home})"
+            )
         try:
             cmd = [self.qied_binary, '--home', self.home] + list(args)
             logger.debug(f"Running: {' '.join(cmd)}")
@@ -93,6 +126,9 @@ class QIEWalletManager:
             List of wallet info dicts
         """
         logger.info("Listing wallets...")
+        if not self.has_qied and self.use_rpc_fallback:
+            logger.warning("Local qied keyring unavailable on host; dashboard wallets authenticate via MetaMask")
+            return []
         
         output = self._run_qied('keys', 'list', '--output', 'json')
         
@@ -119,6 +155,13 @@ class QIEWalletManager:
             Wallet information
         """
         logger.info(f"Getting info for wallet: {wallet_name}")
+        if not self.has_qied and self.use_rpc_fallback:
+            return {
+                'name': wallet_name,
+                'address': '',
+                'mode': 'rpc_fallback',
+                'note': 'Local qied keyring unavailable; authenticate via MetaMask or WSL keyring',
+            }
         
         output = self._run_qied('keys', 'show', wallet_name, '--output', 'json')
         
@@ -133,18 +176,54 @@ class QIEWalletManager:
                     info[key.strip()] = val.strip()
             return info
     
-    def get_balance(self, address: str, denom: str = 'uqie') -> Dict[str, str]:
+    @staticmethod
+    def _denom_scale(denom: str) -> float:
+        """Return base-unit divisor for QIE denominations (18 decimals for aqie, 6 for uqie)."""
+        return 1e6 if denom == 'uqie' else 1e18
+
+    def get_balance(self, address: str, denom: str = 'aqie') -> Dict[str, str]:
         """
-        Query account balance
+        Query account balance via local qied or remote EVM/Cosmos RPC fallback
         
         Args:
-            address: Wallet address
-            denom: Token denomination (default: uqie)
+            address: Wallet address (Bech32 qie1... or EVM 0x...)
+            denom: Token denomination (default: aqie)
             
         Returns:
             Balance info
         """
         logger.info(f"Querying balance for: {address}")
+
+        if not self.has_qied and self.use_rpc_fallback:
+            node_mgr = self._get_node_manager()
+            if isinstance(address, str) and address.startswith(('0x', '0X')):
+                res = node_mgr.query_evm_balance(address)
+                if not res.get('success'):
+                    return {'denom': denom, 'amount': '0', 'amount_qie': '0', 'error': res.get('message', 'EVM RPC error')}
+                raw_wei = str(res.get('balance_wei', '0'))
+                return {
+                    'denom': 'aqie',
+                    'amount': raw_wei,
+                    'amount_qie': str(res.get('balance_qie', int(raw_wei) / 1e18)),
+                    'source': 'evm_rpc',
+                }
+
+            res = node_mgr.query_balance(address)
+            res_denom = res.get('denom', denom)
+            raw_amt = str(res.get('balance', '0'))
+            try:
+                amount_qie = str(int(raw_amt) / self._denom_scale(res_denom))
+            except (TypeError, ValueError):
+                amount_qie = '0'
+            out = {
+                'denom': res_denom,
+                'amount': raw_amt,
+                'amount_qie': amount_qie,
+                'source': 'cosmos_rpc',
+            }
+            if not res.get('success'):
+                out['error'] = res.get('message', 'RPC balance query failed')
+            return out
         
         output = self._run_qied(
             'query', 'bank', 'balances', address,
@@ -156,11 +235,13 @@ class QIEWalletManager:
             balances = data.get('balances', [])
             
             for balance in balances:
-                if balance.get('denom') == denom:
+                bal_denom = balance.get('denom')
+                if bal_denom == denom:
+                    raw_amount = balance.get('amount', '0')
                     return {
-                        'denom': denom,
-                        'amount': balance.get('amount', '0'),
-                        'amount_qie': str(int(balance.get('amount', 0)) / 1e18)
+                        'denom': bal_denom,
+                        'amount': str(raw_amount),
+                        'amount_qie': str(int(raw_amount) / self._denom_scale(bal_denom)),
                     }
             
             return {'denom': denom, 'amount': '0', 'amount_qie': '0'}
@@ -179,6 +260,8 @@ class QIEWalletManager:
             Validator info
         """
         logger.info(f"Getting validator info: {validator_address}")
+        if not self.has_qied and self.use_rpc_fallback:
+            return self._get_node_manager().get_validator_info(validator_address)
         
         output = self._run_qied(
             'query', 'staking', 'validator', validator_address,
@@ -198,6 +281,9 @@ class QIEWalletManager:
             List of validator info
         """
         logger.info("Getting all validators...")
+        if not self.has_qied and self.use_rpc_fallback:
+            result = self._get_node_manager().get_validator_set()
+            return result.get('validators', [])
         
         output = self._run_qied(
             'query', 'staking', 'validators',
@@ -220,6 +306,8 @@ class QIEWalletManager:
             Node status info
         """
         logger.info("Getting node status...")
+        if not self.has_qied and self.use_rpc_fallback:
+            return self._get_node_manager().get_node_status()
         
         output = self._run_qied('status', '--output', 'json')
         

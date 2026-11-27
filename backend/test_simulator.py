@@ -186,6 +186,9 @@ def test_smoke_full_pipeline_produces_alerts_and_detections():
         Alert, AnomalyDetection, Bridge, Transaction, Validator,
     )
 
+    flask_app_module.db_manager.drop_db(confirm=True)
+    flask_app_module.db_manager.init_db()
+
     def truncate():
         with flask_app_module.db_manager.get_session() as session:
             for model in (Alert, AnomalyDetection, Transaction, Validator, Bridge):

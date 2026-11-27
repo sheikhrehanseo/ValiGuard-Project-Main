@@ -22,6 +22,7 @@ Thumbs.db
 # IDE
 .vscode/
 .idea/
+.agents/
 
 # ValiGuard Specific
 data/valiguard.db

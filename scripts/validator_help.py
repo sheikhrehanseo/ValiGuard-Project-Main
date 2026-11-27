@@ -1,7 +1,13 @@
 
+import os
 import subprocess
 import json
 import re
+import sys
+
+CHAIN_ID = os.getenv("QIE_CHAIN_ID", "qie_1990-1")
+QIE_HOME = os.getenv("QIE_HOME", "~/.qieMainnetNode")
+RPC_NODE = os.getenv("QIE_NODE_TCP", "tcp://localhost:26657")
 
 def run_wsl_command(cmd, input_text=None):
     """Run a command in WSL and return output."""
@@ -26,14 +32,18 @@ def run_wsl_command(cmd, input_text=None):
 
 def get_validator_address():
     print("Getting validator address...")
-    cmd = "~/.qie/qied keys show validator --home ~/.qieMainnetNode --output json"
+    env_addr = os.getenv("QIE_VALIDATOR_ADDRESS", "").strip()
+    if env_addr:
+        return env_addr
+
+    cmd = f"~/.qie/qied keys show validator --home {QIE_HOME} --output json"
     stdout, stderr, code = run_wsl_command(cmd)
     
     if code != 0:
         if "address" in stdout:
-             match = re.search(r'address:\s*(\w+)', stdout)
-             if match:
-                 return match.group(1)
+            match = re.search(r'address:\s*(\w+)', stdout)
+            if match:
+                return match.group(1)
     
     try:
         json_start = stdout.find('{')
@@ -44,15 +54,15 @@ def get_validator_address():
             return data.get('address')
     except Exception as e:
         print(f"Error parsing address JSON: {e}")
-        pass
         
-    print("Warning: Could not detect address dynamically. Output was:")
-    print(stdout)
-    return "qie1ycctf3drjw6fzjpsdlxt6hh0muaasyhtl9ndld"
+    print("Could not detect validator address from local/WSL keyring.")
+    if stdout:
+        print(stdout)
+    return None
 
 def check_balance(address):
     print(f"\nChecking balance for {address}...")
-    cmd = f"~/.qie/qied query bank balances {address} --chain-id qie_1990-1 --node tcp://localhost:26657 --output json"
+    cmd = f"~/.qie/qied query bank balances {address} --chain-id {CHAIN_ID} --node {RPC_NODE} --output json"
     stdout, stderr, code = run_wsl_command(cmd)
     
     try:
@@ -68,7 +78,6 @@ def check_balance(address):
                     return qie
     except Exception as e:
         print(f"Balance check error: {e}")
-        pass
             
     return 0.0
 
@@ -77,6 +86,10 @@ def main():
     
     # 1. Get Address
     address = get_validator_address()
+    if not address:
+        print("\nSet QIE_VALIDATOR_ADDRESS or create a WSL validator wallet (bash scripts/create_wallet.sh).")
+        print("For Windows dashboard login without WSL, connect MetaMask directly in the UI.")
+        sys.exit(1)
     print(f"Address: {address}")
     
     # Dashboard authentication uses MetaMask nonce signatures and JWTs.

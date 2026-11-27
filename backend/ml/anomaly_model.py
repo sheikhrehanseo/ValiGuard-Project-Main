@@ -1,41 +1,41 @@
 """
 Anomaly scoring module for ValiGuard AI.
-Loads trained Isolation Forest model and provides scoring interface.
+Loads trained anomaly detectors via BaseAnomalyDetector and provides scoring interface.
 """
 
-import json
 import logging
-import os
+import math
 import time
 from threading import RLock
-from datetime import datetime
-from typing import Dict, Optional, Any
+from typing import Any, Dict, Iterable, Optional
+
 import numpy as np
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Try imports with graceful fallback
-try:
-    import joblib
-    JOBLIB_AVAILABLE = True
-except ImportError:
-    JOBLIB_AVAILABLE = False
-    logger.warning("joblib not available, model loading disabled")
-
 try:
     # Preferred: package-qualified import (works regardless of CWD/sys.path)
     from ml.feature_extraction import FeatureExtractor
+
     FEATURE_EXTRACTION_AVAILABLE = True
 except ImportError:
     # Fallback: relative import for legacy invocation where backend/ is on sys.path
     try:
         from feature_extraction import FeatureExtractor
+
         FEATURE_EXTRACTION_AVAILABLE = True
     except ImportError:
         FEATURE_EXTRACTION_AVAILABLE = False
         logger.warning("feature_extraction not available")
+
+try:
+    from ml.base_detector import BaseAnomalyDetector, create_detector
+    from ml.watchlist import WalletWatchlist
+except ImportError:
+    from base_detector import BaseAnomalyDetector, create_detector  # type: ignore[no-redef]
+    from watchlist import WalletWatchlist  # type: ignore[no-redef]
 
 # Canonical 4-tier severity scale (single source of truth, shared with app.py
 # and the ingestion worker).
@@ -45,177 +45,229 @@ from core.severity import severity_from_score
 class AnomalyModel:
     """
     Anomaly detection model wrapper for transaction scoring.
-    
-    Loads persisted Isolation Forest model and provides scoring interface.
-    Falls back gracefully if model not found.
+
+    Delegates raw model inference to a swappable BaseAnomalyDetector while
+    maintaining per-asset rolling baselines, watchlist checks, dynamic traffic
+    sensitivity scaling, and explicit human-readable audit reasons.
     """
-    
-    def __init__(self, model_dir: str = "backend/ml/models"):
+
+    def __init__(
+        self,
+        model_dir: str = "backend/ml/models",
+        detector_name: Optional[str] = None,
+        watchlist: Optional[WalletWatchlist] = None,
+    ):
         """
         Initialize anomaly model.
-        
+
         Args:
             model_dir: Directory containing model files
+            detector_name: Registered detector name (defaults to VALIGUARD_ML_DETECTOR)
+            watchlist: Optional per-instance WalletWatchlist override
         """
         self.model_dir = model_dir
+        self.detector_name = detector_name
+        self.detector: BaseAnomalyDetector = create_detector(
+            name=detector_name, model_dir=self.model_dir
+        )
+        self.watchlist: WalletWatchlist = (
+            watchlist if watchlist is not None else WalletWatchlist()
+        )
         self.model: Optional[Any] = None
         self.feature_extractor: Optional[FeatureExtractor] = None
         self.model_version: str = "untrained"
         self.model_metadata: Dict[str, Any] = {}
-        
+
         self._load_model()
         self._score_lock = RLock()
-        self._asset_extractors = {"native:QIE": self.feature_extractor}
-    
+        self._asset_extractors: Dict[str, Optional[FeatureExtractor]] = {
+            "native:QIE": self.feature_extractor
+        }
+
     def _load_model(self) -> bool:
         """
-        Load persisted model from disk.
-        
+        Load persisted model from disk via the configured BaseAnomalyDetector.
+
         Returns:
             True if model loaded successfully, False otherwise
         """
-        if not JOBLIB_AVAILABLE:
-            logger.warning("Cannot load model: joblib not available")
-            return False
-        
         if not FEATURE_EXTRACTION_AVAILABLE:
             logger.warning("Cannot load model: feature_extraction not available")
-            return False
-        
-        # Try latest model first, then search for timestamped models
-        model_path = os.path.join(self.model_dir, "isolation_forest_latest.joblib")
-        
-        if not os.path.exists(model_path):
-            # Search for any timestamped model
-            if os.path.exists(self.model_dir):
-                models = [f for f in os.listdir(self.model_dir) 
-                         if f.startswith("isolation_forest_") and f.endswith(".joblib")
-                         and f != "isolation_forest_latest.joblib"]
-                if models:
-                    models.sort(reverse=True)  # Most recent first
-                    model_path = os.path.join(self.model_dir, models[0])
-        
-        if not os.path.exists(model_path):
-            logger.warning(
-                f"No trained model found in {self.model_dir}. "
-                "Run train_model.py first. Scoring will use fallback defaults."
-            )
             self._init_fallback()
             return False
-        
-        try:
-            loaded_data = joblib.load(model_path)
-            
-            # Handle both wrapped and raw model formats
-            if isinstance(loaded_data, dict):
-                self.model = loaded_data.get("model")
-                self.model_metadata = loaded_data
-                self.model_version = loaded_data.get("trained_at", "unknown")
-                norm_percentile = loaded_data.get("normalization_percentile", 95.0)
-            else:
-                self.model = loaded_data
-                self.model_version = "unknown"
-                norm_percentile = 95.0
-            
-            # Initialize feature extractor
-            self.feature_extractor = FeatureExtractor(
-                normalization_percentile=norm_percentile
-            )
-            
-            logger.info(f"Model loaded successfully from {model_path}")
-            logger.info(f"Model version: {self.model_version}")
-            return True
-            
-        except Exception as e:
-            logger.error(f"Failed to load model from {model_path}: {e}")
+
+        loaded = self.detector.load()
+        if not loaded and not self.detector.is_loaded():
             self._init_fallback()
             return False
-    
+
+        self.model = getattr(self.detector, "model", None)
+        self.model_metadata = self.detector.get_metadata()
+        self.model_version = self.detector.model_version
+        norm_percentile = self.model_metadata.get("normalization_percentile", 95.0)
+        self.feature_extractor = FeatureExtractor(
+            normalization_percentile=norm_percentile
+        )
+        return True
+
     def _init_fallback(self) -> None:
         """Initialize fallback state when model unavailable."""
         self.model = None
         self.model_version = "fallback"
-        
+        self.model_metadata = {}
+
         if FEATURE_EXTRACTION_AVAILABLE:
             self.feature_extractor = FeatureExtractor()
         else:
             self.feature_extractor = None
-    
-    def score(self, transaction) -> Dict[str, Any]:
-        # Each asset has its own amount/frequency baseline. Serialize access to
-        # rolling histories shared by Flask requests and the ingestion worker.
+
+    def flag_address(
+        self,
+        address: str,
+        reason: str = "Flagged wallet interaction (watchlist)",
+    ) -> bool:
+        """Add an address to this model instance's flagged wallet watchlist."""
+        return self.watchlist.flag_address(address, reason=reason)
+
+    def unflag_address(self, address: str) -> bool:
+        """Remove an address from this model instance's watchlist."""
+        return self.watchlist.unflag_address(address)
+
+    def _asset_key(self, transaction: Any) -> str:
         address = getattr(transaction, "asset_address", None)
         symbol = getattr(transaction, "asset_symbol", "QIE")
-        key = str(address).lower() if address else f"native:{symbol}"
-        with self._score_lock:
-            if key not in self._asset_extractors and FEATURE_EXTRACTION_AVAILABLE:
-                self._asset_extractors[key] = FeatureExtractor(
-                    normalization_percentile=self.model_metadata.get("normalization_percentile", 95.0)
-                )
-            self.feature_extractor = self._asset_extractors.get(key)
-            return self._score(transaction)
+        return str(address).lower() if address else f"native:{symbol}"
 
-    def _score(self, transaction) -> Dict[str, Any]:
+    def _get_or_create_extractor(self, key: str) -> Optional[FeatureExtractor]:
+        if key not in self._asset_extractors and FEATURE_EXTRACTION_AVAILABLE:
+            self._asset_extractors[key] = FeatureExtractor(
+                normalization_percentile=self.model_metadata.get(
+                    "normalization_percentile", 95.0
+                )
+            )
+        return self._asset_extractors.get(key)
+
+    def hydrate_from_transactions(self, transactions: Iterable[Any]) -> int:
+        """Seed per-asset rolling histories from persisted transactions."""
+        if not FEATURE_EXTRACTION_AVAILABLE:
+            return 0
+        hydrated = 0
+        with self._score_lock:
+            for tx in transactions:
+                extractor = self._get_or_create_extractor(self._asset_key(tx))
+                if extractor is not None:
+                    extractor._update_history(tx)
+                    hydrated += 1
+        return hydrated
+
+    def score(self, transaction) -> Dict[str, Any]:
+        """Score a transaction thread-safely against its per-asset rolling baseline."""
+        key = self._asset_key(transaction)
+        with self._score_lock:
+            extractor = self._get_or_create_extractor(key)
+            return self._score(transaction, extractor=extractor)
+
+    @staticmethod
+    def _compute_traffic_sensitivity(traffic_rate_ratio: float) -> float:
+        """Map short-window vs. 24h baseline ratio onto bounded sensitivity [0.90, 1.15]."""
+        if traffic_rate_ratio >= 1.5:
+            return round(min(1.15, 1.0 + 0.05 * (traffic_rate_ratio - 1.0)), 3)
+        if traffic_rate_ratio < 0.5:
+            return round(max(0.90, 0.90 + 0.20 * max(traffic_rate_ratio, 0.0)), 3)
+        return 1.0
+
+    def _score(
+        self,
+        transaction,
+        extractor: Optional[FeatureExtractor] = None,
+    ) -> Dict[str, Any]:
         """
         Score a transaction for anomaly risk.
-        
+
         Args:
             transaction: Transaction model instance with value, sender, timestamp
-        
+            extractor: Optional asset-scoped FeatureExtractor
+
         Returns:
-            Dictionary containing:
-                - risk_score: 0-100 risk score (clamped)
-                - confidence: 0-100 confidence level
-                - severity: critical/high/medium/low
-                - reason: Human-readable explanation
-                - model_version: Model identifier
-                - features: Feature breakdown
-                - inference_latency_ms: Sub-100ms execution time in milliseconds
+            Dictionary containing risk_score (0-100), confidence, severity,
+            reason, model_version, prediction, features, inference_latency_ms,
+            flagged_wallet_match, and traffic_sensitivity.
         """
         start_perf = time.perf_counter()
+        active_extractor = extractor if extractor is not None else self.feature_extractor
 
-        # Fallback scoring if model not loaded
-        if self.model is None:
+        detector_model = getattr(self.detector, "model", None)
+        custom_model_override = self.model is not None and self.model is not detector_model
+
+        if (
+            active_extractor is None
+            or (not custom_model_override and not self.detector.is_loaded() and self.model is None)
+        ):
             res = self._fallback_score(transaction)
-            res["inference_latency_ms"] = round((time.perf_counter() - start_perf) * 1000.0, 3)
+            res["inference_latency_ms"] = round(
+                (time.perf_counter() - start_perf) * 1000.0, 3
+            )
             return res
-        
+
         try:
-            # Compute unclipped value spike ratio against rolling baseline
+            watchlist_match = self.watchlist.match_transaction(transaction)
+
             value_spike_ratio = (
-                self.feature_extractor.compute_value_spike_ratio(transaction)
-                if hasattr(self.feature_extractor, "compute_value_spike_ratio")
+                active_extractor.compute_value_spike_ratio(transaction, exclude_latest=False)
+                if hasattr(active_extractor, "compute_value_spike_ratio")
                 else None
             )
+            traffic_rate_ratio = (
+                active_extractor.compute_traffic_rate_ratio(
+                    getattr(transaction, "timestamp", None)
+                )
+                if hasattr(active_extractor, "compute_traffic_rate_ratio")
+                else 1.0
+            )
+            traffic_sensitivity = self._compute_traffic_sensitivity(traffic_rate_ratio)
 
-            # Extract features
-            features = self.feature_extractor.extract_features(transaction)
-            
-            # Get anomaly score from Isolation Forest
-            # IsolationForest returns: 1 = normal, -1 = anomaly
-            prediction = self.model.predict([features])[0]
-            
-            # Get decision function score (higher = more normal)
-            decision_score = self.model.decision_function([features])[0]
-            
-            # Convert to risk score (0-100)
-            # decision_function typically ranges from ~-0.5 to ~0.5
-            # Lower scores = more anomalous
-            risk_score = self._convert_to_risk_score(decision_score)
+            features = active_extractor.extract_features(transaction)
+
+            if custom_model_override:
+                prediction = int(self.model.predict([features])[0])
+                decision_score = float(self.model.decision_function([features])[0])
+                raw_risk_override = None
+                confidence_override = None
+            else:
+                context = {
+                    "sender": getattr(transaction, "sender", None),
+                    "receiver": getattr(transaction, "receiver", None),
+                    "value": getattr(transaction, "value", None),
+                    "tx_hash": getattr(transaction, "tx_hash", None),
+                    "timestamp": getattr(transaction, "timestamp", None),
+                    "asset_symbol": getattr(transaction, "asset_symbol", None),
+                    "asset_address": getattr(transaction, "asset_address", None),
+                }
+                raw_out = self.detector.predict_raw(features, context=context)
+                prediction = int(raw_out.get("prediction", 1))
+                decision_score = float(raw_out.get("decision_score", 0.0))
+                raw_risk_override = raw_out.get("risk_score")
+                confidence_override = raw_out.get("confidence")
+
+            base_risk = (
+                int(max(0, min(100, round(float(raw_risk_override)))))
+                if raw_risk_override is not None
+                else self._convert_to_risk_score(decision_score)
+            )
+            risk_score = max(0, min(100, int(round(base_risk * traffic_sensitivity))))
 
             # Keep explicit value outlier and sender burst signals monotonic
-            # with the Isolation Forest output.
+            # with the ML detector output, gated against tiny cold-start baselines.
             historical_values = list(
-                getattr(self.feature_extractor, "_value_history", ())
+                getattr(active_extractor, "_value_history", ())
             )[:-1]
             historical_max = max(historical_values, default=0.0)
             tx_val = float(transaction.value) if transaction.value is not None else 0.0
-            is_value_outlier = (
-                features[0] >= 2.0
-                or (
-                    historical_max > 0
-                    and tx_val >= historical_max * 10
-                )
+            is_value_outlier = features[0] >= 2.0 or (
+                len(historical_values) >= 5
+                and historical_max >= 1.0
+                and tx_val >= 100.0
+                and tx_val >= historical_max * 10
             )
             freq_dev = float(features[1])
             if is_value_outlier:
@@ -228,204 +280,198 @@ class AnomalyModel:
                 risk_score = max(risk_score, 65)
             elif tx_val == 0 and freq_dev >= 2.2:
                 risk_score = max(risk_score, 45)
-            elif tx_val == 0 and risk_score >= 40 and freq_dev < 1.5:
+            elif tx_val == 0 and risk_score >= 40 and freq_dev < 1.5 and not watchlist_match:
                 # Prevent routine 0-QIE oracle heartbeats during off-hours from false-alarming
                 risk_score = 25
-            
-            # Determine confidence based on distance from threshold
-            confidence = self._calculate_confidence(decision_score)
-            
-            # Determine severity
+
+            if watchlist_match:
+                risk_score = max(risk_score, 85)
+
+            risk_score = max(0, min(100, int(risk_score)))
+
+            confidence = (
+                int(max(0, min(100, round(float(confidence_override)))))
+                if confidence_override is not None
+                else self._calculate_confidence(decision_score)
+            )
+            if watchlist_match:
+                confidence = max(confidence, 90)
+
             severity = self._get_severity(risk_score)
-            
-            # Generate reason using unclipped spike ratio when available
             reason = self._generate_reason(
                 features,
                 risk_score,
                 prediction,
                 value_spike_ratio=value_spike_ratio,
+                watchlist_match=watchlist_match,
             )
-            inference_latency_ms = round((time.perf_counter() - start_perf) * 1000.0, 3)
-            
+            inference_latency_ms = round(
+                (time.perf_counter() - start_perf) * 1000.0, 3
+            )
+
             return {
                 "risk_score": risk_score,
                 "confidence": confidence,
                 "severity": severity,
                 "reason": reason,
-                "model_version": self.model_version,
-                "prediction": "anomaly" if (prediction == -1 or risk_score >= 40) else "normal",
-                "features": features.tolist() if hasattr(features, "tolist") else list(features),
+                "model_version": (
+                    self.detector.model_version
+                    if not custom_model_override
+                    else self.model_version
+                ),
+                "prediction": (
+                    "anomaly"
+                    if (prediction == -1 or risk_score >= 40 or watchlist_match)
+                    else "normal"
+                ),
+                "features": (
+                    features.tolist() if hasattr(features, "tolist") else list(features)
+                ),
                 "inference_latency_ms": inference_latency_ms,
+                "flagged_wallet_match": watchlist_match is not None,
+                "traffic_sensitivity": traffic_sensitivity,
             }
-            
-        except Exception as e:
-            logger.error(f"Error scoring transaction: {e}")
+
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Error scoring transaction: %s", exc)
             res = self._fallback_score(transaction)
-            res["inference_latency_ms"] = round((time.perf_counter() - start_perf) * 1000.0, 3)
+            res["inference_latency_ms"] = round(
+                (time.perf_counter() - start_perf) * 1000.0, 3
+            )
             return res
-    
+
     def _convert_to_risk_score(self, decision_score: float) -> int:
         """
         Convert Isolation Forest decision score to risk score.
-        
+
         Decision score: negative = anomalous, positive = normal
         Typical range: -0.5 to 0.5
-        
+
         Returns:
             Risk score 0-100 (clamped)
         """
-        # Invert and scale: more negative decision = higher risk
-        # Map from [-0.5, 0.5] to [100, 0]
         normalized = (0.5 - decision_score) / 1.0
         risk = int(normalized * 100)
-        
-        # Clamp to 0-100
         return max(0, min(100, risk))
-    
+
     def _calculate_confidence(self, decision_score: float) -> int:
         """
         Calculate confidence based on decision score magnitude.
-        
+
         Higher absolute scores = more confident prediction.
-        
+
         Returns:
             Confidence 0-100
         """
-        # Use absolute distance from 0 as confidence indicator
-        # Typical range |decision_score|: 0 to 0.5
         abs_score = abs(decision_score)
         confidence = int(min(abs_score / 0.3 * 100, 100))
-        
-        return max(50, confidence)  # Minimum 50% confidence
-    
+        return max(50, confidence)
+
     def _get_severity(self, risk_score: int) -> str:
-        """
-        Determine severity tier from risk score.
-
-        Args:
-            risk_score: 0-100 risk score
-
-        Returns:
-            Canonical severity tier string (lowercase)
-        """
+        """Determine canonical lowercase severity tier from 0-100 risk score."""
         return severity_from_score(risk_score)
-    
+
     def _generate_reason(
-        self, 
-        features: np.ndarray, 
+        self,
+        features: np.ndarray,
         risk_score: int,
         prediction: int,
         value_spike_ratio: Optional[float] = None,
+        watchlist_match: Optional[Dict[str, str]] = None,
     ) -> str:
         """
-        Generate human-readable reason for the anomaly score.
-        
-        Args:
-            features: Extracted feature vector
-            risk_score: Calculated risk score
-            prediction: Model prediction (1 or -1)
-            value_spike_ratio: Optional unclipped ratio of tx value vs baseline
-        
-        Returns:
-            Human-readable reason string
+        Generate human-readable audit reasoning for the anomaly score.
+
+        Uses continuous angle recovery via math.atan2(hour_sin, hour_cos) to avoid
+        quadrant sign inversion and prioritizes flagged-wallet, volume-spike,
+        temporal, and frequency signals up to 3 clauses.
         """
-        if prediction == 1 and risk_score < 40:  # Normal & below alerting threshold
+        if prediction == 1 and risk_score < 40 and not watchlist_match:
             if risk_score < 20:
                 return "Transaction within normal parameters"
-            else:
-                return "Slightly elevated risk indicators detected"
-        
-        # Anomaly or alerting threshold reached - explain why
+            return "Slightly elevated risk indicators detected"
+
         reasons = []
-        
-        # Feature indices from feature_extraction.py
-        # [value_normalized, freq_deviation, hour_sin, hour_cos, day_sin, day_cos]
+
+        if watchlist_match:
+            role = watchlist_match.get("role", "wallet")
+            base_reason = watchlist_match.get("reason") or "Flagged wallet interaction"
+            reasons.append(f"{base_reason} ({role})")
+
         value_norm = float(features[0])
         freq_dev = float(features[1])
-        
-        # Determine effective spike ratio (prefer unclipped ratio over 2.0-capped feature)
+
         effective_spike = (
             float(value_spike_ratio)
             if (value_spike_ratio is not None and value_spike_ratio > value_norm)
-            else value_norm / max(0.5, 1.0)
+            else value_norm
         )
 
-        # Check value spike
+        # 1. Volume spike
         if value_norm > 1.5 or effective_spike >= 2.0:
             reasons.append(f"{effective_spike:.1f}x volume spike vs. baseline")
         elif value_norm > 1.0 or effective_spike > 1.2:
             reasons.append("elevated transaction value")
-        
-        # Check frequency deviation
+
+        # 2. Temporal pattern via continuous angle recovery (0..24h)
+        hour_sin, hour_cos = float(features[2]), float(features[3])
+        if abs(hour_sin) > 1e-9 or abs(hour_cos) > 1e-9:
+            hour = (math.atan2(hour_sin, hour_cos) / (2.0 * math.pi) * 24.0) % 24.0
+            if hour >= 23.0 or hour < 1.0:
+                reasons.append("unusual late-night timing")
+            elif 1.0 <= hour < 5.5:
+                reasons.append("off-hours activity (early morning)")
+
+        # 3. Frequency burst
         if freq_dev > 2.0:
             reasons.append(f"unusual transaction frequency ({freq_dev + 1.0:.1f}x baseline)")
         elif freq_dev > 0.5:
             reasons.append("moderately elevated activity")
-        
-        # Check time patterns (hour_sin, hour_cos indicate odd hours when both near 0)
-        hour_sin, hour_cos = float(features[2]), float(features[3])
-        # Near midnight when sin≈0 and cos≈-1
-        if abs(hour_sin) < 0.3 and hour_cos < -0.7:
-            reasons.append("unusual late-night timing")
-        # Early morning (3-5 AM)
-        elif hour_sin < -0.7 and hour_cos > -0.5:
-            reasons.append("off-hours activity (early morning)")
-        
+
         if not reasons:
             return "Multiple risk indicators detected"
-        
-        return "; ".join(reasons[:2])  # Max 2 reasons for readability
-    
+
+        return "; ".join(reasons[:3])
+
     def _fallback_score(self, transaction) -> Dict[str, Any]:
         """
         Fallback scoring when model not available.
 
         The caller persists the transaction with a NULL score and does not
         create anomaly or alert rows until a trained model is available.
-        
-        Args:
-            transaction: Transaction model instance
-        
-        Returns:
-            Scoring dictionary with conservative defaults
         """
-        try:
-            return {
-                "risk_score": None,
-                "confidence": 0,
-                "severity": "low",
-                "reason": "model_unavailable",
-                "model_version": "fallback",
-                "prediction": "unknown",
-                "features": [],
-                "model_unavailable": True,
-            }
-            
-        except Exception as e:
-            logger.error(f"Fallback scoring failed: {e}")
-            return {
-                "risk_score": None,
-                "confidence": 0,
-                "severity": "low",
-                "reason": "model_unavailable",
-                "model_version": "fallback",
-                "prediction": "unknown",
-                "features": [],
-                "model_unavailable": True,
-            }
-    
+        return {
+            "risk_score": None,
+            "confidence": 0,
+            "severity": "low",
+            "reason": "model_unavailable",
+            "model_version": "fallback",
+            "prediction": "unknown",
+            "features": [],
+            "model_unavailable": True,
+        }
+
     def is_loaded(self) -> bool:
-        """Check if model is loaded and ready."""
-        return self.model is not None
-    
+        """Check if detector or custom model is loaded and ready."""
+        return self.model is not None or self.detector.is_loaded()
+
     def get_model_info(self) -> Dict[str, Any]:
         """Get model information and metadata."""
         return {
             "loaded": self.is_loaded(),
             "model_version": self.model_version,
+            "detector_type": type(self.detector).__name__,
             "model_dir": self.model_dir,
-            "feature_count": self.feature_extractor.get_feature_count() if self.feature_extractor else 0,
-            "feature_names": self.feature_extractor.get_feature_names() if self.feature_extractor else []
+            "feature_count": (
+                self.feature_extractor.get_feature_count()
+                if self.feature_extractor
+                else 0
+            ),
+            "feature_names": (
+                self.feature_extractor.get_feature_names()
+                if self.feature_extractor
+                else []
+            ),
         }
 
 
@@ -434,33 +480,17 @@ _model_instance: Optional[AnomalyModel] = None
 
 
 def get_model(model_dir: str = "backend/ml/models") -> AnomalyModel:
-    """
-    Get or create singleton model instance.
-    
-    Args:
-        model_dir: Directory containing model files
-    
-    Returns:
-        AnomalyModel instance
-    """
+    """Get or create singleton model instance."""
     global _model_instance
-    
+
     if _model_instance is None:
         _model_instance = AnomalyModel(model_dir)
-    
+
     return _model_instance
 
 
 def reload_model(model_dir: str = "backend/ml/models") -> AnomalyModel:
-    """
-    Force reload of model from disk.
-    
-    Args:
-        model_dir: Directory containing model files
-    
-    Returns:
-        New AnomalyModel instance
-    """
+    """Force reload of model from disk."""
     global _model_instance
     _model_instance = AnomalyModel(model_dir)
     return _model_instance

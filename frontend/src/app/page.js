@@ -55,12 +55,12 @@ ChartJS.register(
     Filler
 );
 
-// 4-tier severity styling (canonical scale from backend/core/severity.py)
+// 4-tier transaction styling with green Normal cue and red/orange/amber threat cues
 const SEVERITY_STYLES = {
     critical: { bg: 'bg-red-500/10', border: 'border-red-500/50', text: 'text-red-400', icon: AlertTriangle, label: 'Critical' },
     high: { bg: 'bg-orange-500/10', border: 'border-orange-500/50', text: 'text-orange-400', icon: AlertTriangle, label: 'High' },
     medium: { bg: 'bg-yellow-500/10', border: 'border-yellow-500/50', text: 'text-yellow-400', icon: Activity, label: 'Medium' },
-    low: { bg: 'bg-blue-500/10', border: 'border-blue-500/50', text: 'text-blue-400', icon: CheckCircle, label: 'Normal' },
+    low: { bg: 'bg-emerald-500/10', border: 'border-emerald-500/50', text: 'text-emerald-400', icon: CheckCircle, label: 'Normal' },
 };
 
 const TX_PAGE_SIZE = 15;
@@ -156,11 +156,14 @@ export default function Dashboard() {
     const [dataSource, setDataSource] = useState(isDemoModeEnabled ? 'MOCK' : 'REAL');
     const [walletAddress, setWalletAddress] = useState(null);
     const [backendStatus, setBackendStatus] = useState('unknown');
+    const [socketConnected, setSocketConnected] = useState(false);
+    const [trafficMetric, setTrafficMetric] = useState('count');
+    const [toastAlerts, setToastAlerts] = useState([]);
 
     // Validator & Node State
     const [stats, setStats] = useState({
         activeBridges: null,
-        anomalies24h: 0,
+        anomalies24h: null,
         validationRate: null,
         modelAccuracy: null
     });
@@ -204,6 +207,10 @@ export default function Dashboard() {
     const alertRequest = useRef(0);
     const anomalyRequest = useRef(0);
     const refreshAlertDataRef = useRef(null);
+    const volumeHistoryLoadedRef = useRef(false);
+    const txPageRef = useRef(txPage);
+    txPageRef.current = txPage;
+    const toastTimersRef = useRef(new Map());
     const ALERT_PAGE_SIZE = 50;
     const [alertFilterSeverity, setAlertFilterSeverity] = useState('');
     const [alertFilterResolved, setAlertFilterResolved] = useState('');
@@ -215,6 +222,9 @@ export default function Dashboard() {
 
     useEffect(() => {
         setMounted(true);
+        if (typeof window !== 'undefined' && window.innerWidth < 768) {
+            setSidebarOpen(false);
+        }
     }, []);
 
     useEffect(() => {
@@ -222,8 +232,19 @@ export default function Dashboard() {
         return () => clearInterval(interval);
     }, []);
 
+    useEffect(() => {
+        return () => {
+            toastTimersRef.current.forEach(timerId => clearTimeout(timerId));
+            toastTimersRef.current.clear();
+        };
+    }, []);
+
     const handleWalletConnect = (address) => {
         setWalletAddress(address);
+        if (!address) {
+            volumeHistoryLoadedRef.current = false;
+            setSocketConnected(false);
+        }
     };
 
     // Open endpoint node status fetch (public, no auth needed)
@@ -377,7 +398,8 @@ export default function Dashboard() {
                 return prev;
             });
 
-            if (volumeHistory.length === 0) {
+            if (!volumeHistoryLoadedRef.current) {
+                volumeHistoryLoadedRef.current = true;
                 const dates = [];
                 for (let i = 6; i >= 0; i--) {
                     const d = new Date();
@@ -406,7 +428,7 @@ export default function Dashboard() {
         } catch (error) {
             console.warn("Protected telemetry fetch warning:", error);
         }
-    }, [walletAddress, txPage, volumeHistory.length, fetchTransactionPage, fetchAnomalyCount]);
+    }, [walletAddress, txPage, fetchTransactionPage, fetchAnomalyCount]);
 
     // When user clicks a transaction page number in REAL mode, fetch immediately
     useEffect(() => {
@@ -779,14 +801,17 @@ export default function Dashboard() {
             if (!disposed && response?.ok) socket.connect();
         };
         socket.on('connect_error', error => {
+            setSocketConnected(false);
             if (error.message === 'Connection rejected by server') recoverSocketAuth();
         });
         socket.on('disconnect', reason => {
+            setSocketConnected(false);
             if (reason === 'io server disconnect') recoverSocketAuth();
         });
 
         socket.on('connect', () => {
             setBackendStatus('online');
+            setSocketConnected(true);
         });
 
         socket.on('new_transaction', (tx) => {
@@ -806,7 +831,7 @@ export default function Dashboard() {
             if (!tx.is_update) setTxTotal(prev => prev + 1);
             setTransactions(prev => {
                 // Only prepend live WebSocket transactions when viewing Page 1
-                if (txPage !== 1) return prev;
+                if (txPageRef.current !== 1) return prev;
                 const filtered = prev.filter(item => item.full_hash !== incomingRow.full_hash);
                 return [incomingRow, ...filtered].slice(0, TX_PAGE_SIZE);
             });
@@ -859,12 +884,24 @@ export default function Dashboard() {
                 timestamp: alert.timestamp || alert.created_at,
             };
             setLiveAlerts(prev => [incoming, ...prev.filter(item => item.alert_id !== incoming.alert_id)].slice(0, 20));
+            const toastKey = String(incoming.alert_id ?? incoming.tx_hash ?? Date.now());
+            setToastAlerts(prev => [{ ...incoming, _toastKey: toastKey }, ...prev.filter(t => t._toastKey !== toastKey)].slice(0, 3));
+            const existingTimer = toastTimersRef.current.get(toastKey);
+            if (existingTimer) clearTimeout(existingTimer);
+            const timerId = setTimeout(() => {
+                setToastAlerts(prev => prev.filter(t => t._toastKey !== toastKey));
+                toastTimersRef.current.delete(toastKey);
+            }, 8000);
+            toastTimersRef.current.set(toastKey, timerId);
             scheduleAlertRefresh();
         });
 
         socket.on('alert_resolved', (resolved) => {
             scheduleAlertRefresh();
             setLiveAlerts(prev => prev.filter(alert => (
+                alert.id !== resolved.alert_id && alert.alert_id !== resolved.alert_id && alert.tx_hash !== resolved.tx_hash
+            )));
+            setToastAlerts(prev => prev.filter(alert => (
                 alert.id !== resolved.alert_id && alert.alert_id !== resolved.alert_id && alert.tx_hash !== resolved.tx_hash
             )));
             setAlertHistory(prev => prev.map(alert => (
@@ -883,8 +920,13 @@ export default function Dashboard() {
             }));
         });
 
-        return () => { disposed = true; clearTimeout(refreshTimer); socket.disconnect(); };
-    }, [dataSource, txPage, walletAddress]);
+        return () => {
+            disposed = true;
+            setSocketConnected(false);
+            clearTimeout(refreshTimer);
+            socket.disconnect();
+        };
+    }, [dataSource, walletAddress]);
 
     const isAuthed = mounted && (dataSource === 'MOCK' || (typeof window !== 'undefined' && (!!walletAddress || isAuthenticated())));
 
@@ -997,9 +1039,9 @@ export default function Dashboard() {
 
             {/* Sidebar */}
             <motion.aside
-                initial={{ x: -300 }}
+                initial={false}
                 animate={{ x: sidebarOpen ? 0 : -300 }}
-                className="fixed md:relative z-40 w-64 h-full bg-slate-800 border-r border-slate-700 flex flex-col transition-transform duration-300"
+                className="fixed md:relative z-40 w-64 h-full bg-slate-800 border-r border-slate-700 flex flex-col transition-transform duration-300 md:!transform-none"
             >
                 <div className="p-6 border-b border-slate-700 flex items-center gap-3">
                     <div className="w-10 h-10 bg-gradient-to-br from-blue-500 to-purple-600 rounded-xl flex items-center justify-center shadow-lg shadow-blue-500/20">
@@ -1042,7 +1084,12 @@ export default function Dashboard() {
                     ].map((item) => (
                         <button
                             key={item.id}
-                            onClick={() => setActiveSection(item.id)}
+                            onClick={() => {
+                                setActiveSection(item.id);
+                                if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                                    setSidebarOpen(false);
+                                }
+                            }}
                             className={`w-full flex items-center gap-3 px-4 py-3 rounded-lg text-sm font-medium transition-all duration-200 ${activeSection === item.id
                                 ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/20'
                                 : 'text-slate-400 hover:bg-slate-700/50 hover:text-white'
@@ -1132,8 +1179,33 @@ export default function Dashboard() {
                             </div>
                             <div className="text-right hidden md:block">
                                 <div className="text-sm text-slate-500">Pipeline status</div>
-                                <div className="font-mono text-green-400 text-sm flex items-center gap-1 justify-end">
-                                    <span className="w-1.5 h-1.5 rounded-full bg-green-400"></span> Live feed active
+                                <div className={`font-mono text-sm flex items-center gap-1.5 justify-end ${
+                                    dataSource === 'MOCK'
+                                        ? 'text-blue-400'
+                                        : backendStatus === 'offline'
+                                            ? 'text-red-400'
+                                            : socketConnected
+                                                ? 'text-emerald-400'
+                                                : 'text-amber-400'
+                                }`}>
+                                    <span className={`w-1.5 h-1.5 rounded-full ${
+                                        dataSource === 'MOCK'
+                                            ? 'bg-blue-400'
+                                            : backendStatus === 'offline'
+                                                ? 'bg-red-400'
+                                                : socketConnected
+                                                    ? 'bg-emerald-400 animate-pulse'
+                                                    : 'bg-amber-400'
+                                    }`}></span>
+                                    {dataSource === 'MOCK'
+                                        ? 'Demo feed active'
+                                        : backendStatus === 'offline'
+                                            ? 'Backend offline'
+                                            : socketConnected
+                                                ? 'Live WebSocket active'
+                                                : backendStatus === 'online'
+                                                    ? 'API online (Polling)'
+                                                    : 'Connecting...'}
                                 </div>
                             </div>
                         </div>
@@ -1162,9 +1234,29 @@ export default function Dashboard() {
                                     {/* Charts Area */}
                                     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                                         <div className="lg:col-span-2 bg-slate-800 rounded-2xl border border-slate-700 p-6 shadow-xl">
-                                            <div className="flex justify-between items-center mb-4">
-                                                <h3 className="text-lg font-semibold text-white">Transaction Volume (Last 7 Days)</h3>
-                                                <span className="text-xs text-slate-400 font-mono">daily-stats</span>
+                                            <div className="flex flex-wrap justify-between items-center gap-2 mb-4">
+                                                <div>
+                                                    <h3 className="text-lg font-semibold text-white">
+                                                        {trafficMetric === 'volume' ? 'Cross-Chain Liquidity Volume (Last 7 Days)' : 'Transaction Volume (Last 7 Days)'}
+                                                    </h3>
+                                                    <span className="text-xs text-slate-400 font-mono">daily-stats</span>
+                                                </div>
+                                                <div className="inline-flex bg-slate-900 rounded-lg p-1 border border-slate-700 text-xs">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setTrafficMetric('count')}
+                                                        className={`px-2.5 py-1 rounded-md font-medium transition-colors ${trafficMetric === 'count' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                                                    >
+                                                        Tx Count
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setTrafficMetric('volume')}
+                                                        className={`px-2.5 py-1 rounded-md font-medium transition-colors ${trafficMetric === 'volume' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                                                    >
+                                                        QIE Volume
+                                                    </button>
+                                                </div>
                                             </div>
                                             <div className="h-64 w-full">
                                                 {!isAuthed ? (
@@ -1193,14 +1285,14 @@ export default function Dashboard() {
                                                             labels: volumeHistory.map(v => v.date),
                                                             datasets: [
                                                                 {
-                                                                    label: 'Transactions',
-                                                                    data: volumeHistory.map(v => v.count),
+                                                                    label: trafficMetric === 'volume' ? 'Volume (QIE)' : 'Transactions',
+                                                                    data: volumeHistory.map(v => trafficMetric === 'volume' ? Number(v.volume || 0) : (v.count || 0)),
                                                                     fill: true,
-                                                                    backgroundColor: 'rgba(59, 130, 246, 0.2)',
-                                                                    borderColor: '#3b82f6',
+                                                                    backgroundColor: trafficMetric === 'volume' ? 'rgba(16, 185, 129, 0.2)' : 'rgba(59, 130, 246, 0.2)',
+                                                                    borderColor: trafficMetric === 'volume' ? '#10b981' : '#3b82f6',
                                                                     tension: 0.3,
                                                                     pointRadius: 3,
-                                                                    pointBackgroundColor: '#3b82f6'
+                                                                    pointBackgroundColor: trafficMetric === 'volume' ? '#10b981' : '#3b82f6'
                                                                 }
                                                             ]
                                                         }}
@@ -1255,7 +1347,7 @@ export default function Dashboard() {
                                                     </div>
                                                 ) : (
                                                     [
-                                                        { label: 'Normal', key: 'low', color: 'bg-blue-500', pct: severityPercentages.low, count: severityCounts.low },
+                                                        { label: 'Normal', key: 'low', color: 'bg-emerald-500', pct: severityPercentages.low, count: severityCounts.low },
                                                         { label: 'Medium Risk', key: 'medium', color: 'bg-yellow-500', pct: severityPercentages.medium, count: severityCounts.medium },
                                                         { label: 'High Risk', key: 'high', color: 'bg-orange-500', pct: severityPercentages.high, count: severityCounts.high },
                                                         { label: 'Critical Risk', key: 'critical', color: 'bg-red-500', pct: severityPercentages.critical, count: severityCounts.critical },
@@ -1275,6 +1367,183 @@ export default function Dashboard() {
                                                     ))
                                                 )}
                                             </div>
+                                        </div>
+                                    </div>
+
+                                    {/* Unified Single-Pane Operational Panels: Live Alerts + Validator Voting Power */}
+                                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                                        {/* Live Security Alerts Preview */}
+                                        <div className="bg-slate-800 rounded-2xl border border-slate-700 p-6 shadow-xl flex flex-col">
+                                            <div className="flex items-center justify-between mb-4">
+                                                <div>
+                                                    <h3 className="text-lg font-semibold text-white flex items-center gap-2">
+                                                        <Bell className="w-4 h-4 text-red-400" />
+                                                        Live Security Alerts
+                                                    </h3>
+                                                    <p className="text-xs text-slate-400">3-tier alerts (Critical / High / Medium)</p>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setActiveSection('alerts')}
+                                                    className="text-xs text-blue-400 hover:text-blue-300 font-medium flex items-center gap-1"
+                                                >
+                                                    View All <ChevronRight className="w-3.5 h-3.5" />
+                                                </button>
+                                            </div>
+                                            <div className="space-y-3 flex-1">
+                                                {(liveAlerts.length > 0 ? liveAlerts : alertHistory).slice(0, 4).length === 0 ? (
+                                                    <div className="h-40 flex flex-col items-center justify-center text-slate-500 text-sm">
+                                                        <CheckCircle className="w-6 h-6 mb-2 text-emerald-500/60" />
+                                                        <span>No active security alerts</span>
+                                                    </div>
+                                                ) : (
+                                                    (liveAlerts.length > 0 ? liveAlerts : alertHistory).slice(0, 4).map((alert, idx) => {
+                                                        const sev = (alert.severity || 'medium').toLowerCase();
+                                                        const style = SEVERITY_STYLES[sev] || SEVERITY_STYLES.medium;
+                                                        const Icon = style.icon;
+                                                        const alertId = alert.id ?? alert.alert_id;
+                                                        return (
+                                                            <div key={alertId || alert.tx_hash || idx} className={`${style.bg} ${style.border} border rounded-xl p-3 flex items-start justify-between gap-3`}>
+                                                                <div className="flex items-start gap-2.5 min-w-0">
+                                                                    <Icon className={`${style.text} w-4 h-4 mt-0.5 shrink-0`} />
+                                                                    <div className="min-w-0">
+                                                                        <div className="flex items-center gap-2">
+                                                                            <span className={`text-xs font-bold ${style.text}`}>{style.label}</span>
+                                                                            <span className="text-[11px] text-slate-400">{formatTimeAgo(alert.timestamp || alert.created_at)}</span>
+                                                                        </div>
+                                                                        <p className="text-xs text-slate-200 truncate">{alert.reason || alert.message || 'ML anomaly detected'}</p>
+                                                                        <div className="text-[11px] text-slate-400 font-mono">
+                                                                            Score: {alert.anomaly_score != null ? Number(alert.anomaly_score).toFixed(1) : '—'}
+                                                                            {alert.model_confidence != null ? ` • Confidence: ${alert.model_confidence}%` : ''}
+                                                                        </div>
+                                                                    </div>
+                                                                </div>
+                                                                {alertId && !alert.is_resolved && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleResolveAlert(alertId)}
+                                                                        className="text-[11px] bg-slate-900/70 hover:bg-slate-900 text-emerald-400 border border-emerald-500/30 px-2.5 py-1 rounded-lg shrink-0"
+                                                                    >
+                                                                        Mark Resolved
+                                                                    </button>
+                                                                )}
+                                                            </div>
+                                                        );
+                                                    })
+                                                )}
+                                            </div>
+                                        </div>
+
+                                        {/* Validator Health & Voting Power Preview */}
+                                        <div className="bg-slate-800 rounded-2xl border border-slate-700 p-6 shadow-xl flex flex-col">
+                                            <div className="flex items-center justify-between mb-4">
+                                                <div>
+                                                    <h3 className="text-lg font-semibold text-white flex items-center gap-2">
+                                                        <CheckCircle className="w-4 h-4 text-emerald-400" />
+                                                        Validator Health & Voting Power
+                                                    </h3>
+                                                    <p className="text-xs text-slate-400">
+                                                        Node {nodeStatus.height != null ? `#${nodeStatus.height.toLocaleString()}` : '—'} • Avg Uptime: {validatorStats.avg_uptime != null ? `${validatorStats.avg_uptime}%` : '—'}
+                                                    </p>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setActiveSection('validators')}
+                                                    className="text-xs text-blue-400 hover:text-blue-300 font-medium flex items-center gap-1"
+                                                >
+                                                    All Validators <ChevronRight className="w-3.5 h-3.5" />
+                                                </button>
+                                            </div>
+                                            {!isAuthed ? (
+                                                <div className="flex-1 flex items-center justify-center text-sm text-slate-400 py-8">
+                                                    Connect wallet to inspect validator voting power distribution.
+                                                </div>
+                                            ) : allValidators.length === 0 ? (
+                                                <div className="flex-1 flex items-center justify-center text-sm text-slate-500 py-8">
+                                                    Synchronizing QIE validator metrics...
+                                                </div>
+                                            ) : (
+                                                <div className="space-y-3 flex-1">
+                                                    {allValidators.slice(0, 4).map((v, idx) => (
+                                                        <div key={v.address || idx} className="bg-slate-900/50 border border-slate-700/60 rounded-xl p-3">
+                                                            <div className="flex items-center justify-between text-xs mb-1.5">
+                                                                <span className="font-semibold text-slate-200 truncate">{v.name || `Validator ${idx + 1}`}</span>
+                                                                <div className="flex items-center gap-2 shrink-0">
+                                                                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${v.is_active ? 'bg-emerald-500/10 text-emerald-400' : 'bg-amber-500/10 text-amber-400'}`}>
+                                                                        {v.is_active ? 'Online' : 'Offline'}
+                                                                    </span>
+                                                                    <span className="font-mono text-white">{v.voting_power != null ? `${v.voting_power}%` : '—'}</span>
+                                                                </div>
+                                                            </div>
+                                                            <div className="h-1.5 bg-slate-700 rounded-full overflow-hidden">
+                                                                <div
+                                                                    className="h-full bg-emerald-500 rounded-full transition-all duration-500"
+                                                                    style={{ width: `${Math.min(100, Math.max(0, Number(v.voting_power || 0)))}%` }}
+                                                                ></div>
+                                                            </div>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+
+                                    {/* Live Transactions Stream Preview */}
+                                    <div className="bg-slate-800 rounded-2xl border border-slate-700 overflow-hidden shadow-xl">
+                                        <div className="p-5 border-b border-slate-700 flex items-center justify-between">
+                                            <div>
+                                                <h3 className="text-lg font-semibold text-white">Live Cross-Chain Transactions</h3>
+                                                <p className="text-xs text-slate-400">Latest real-time scored bridge & chain events</p>
+                                            </div>
+                                            <button
+                                                type="button"
+                                                onClick={() => setActiveSection('transactions')}
+                                                className="text-xs text-blue-400 hover:text-blue-300 font-medium flex items-center gap-1"
+                                            >
+                                                Full Feed <ChevronRight className="w-3.5 h-3.5" />
+                                            </button>
+                                        </div>
+                                        <div className="overflow-x-auto">
+                                            <table className="w-full text-left border-collapse text-sm">
+                                                <thead className="bg-slate-900/50 text-slate-400 text-xs uppercase">
+                                                    <tr>
+                                                        <th className="p-3.5">Tx Hash</th>
+                                                        <th className="p-3.5">Type</th>
+                                                        <th className="p-3.5">Age</th>
+                                                        <th className="p-3.5">From</th>
+                                                        <th className="p-3.5">Amount</th>
+                                                        <th className="p-3.5">Risk</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-slate-700">
+                                                    {transactions.slice(0, 6).length === 0 ? (
+                                                        <tr>
+                                                            <td colSpan={6} className="p-6 text-center text-slate-500">
+                                                                {isAuthed ? 'Waiting for live transactions...' : 'Connect wallet to inspect recent transaction risk telemetry.'}
+                                                            </td>
+                                                        </tr>
+                                                    ) : (
+                                                        transactions.slice(0, 6).map((tx, idx) => {
+                                                            const sev = (tx.severity || 'low').toLowerCase();
+                                                            const style = SEVERITY_STYLES[sev] || SEVERITY_STYLES.low;
+                                                            return (
+                                                                <tr key={tx.full_hash || idx} className="hover:bg-slate-700/30 transition-colors">
+                                                                    <td className="p-3.5 font-mono text-xs text-blue-400" title={tx.full_hash}>{tx.hash}</td>
+                                                                    <td className="p-3.5 text-slate-200">{tx.type}</td>
+                                                                    <td className="p-3.5 text-slate-400">{formatTimeAgo(tx.timestamp)}</td>
+                                                                    <td className="p-3.5 font-mono text-xs text-slate-300">{tx.from}</td>
+                                                                    <td className="p-3.5 text-slate-200 font-medium">{tx.amt}</td>
+                                                                    <td className="p-3.5">
+                                                                        <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${style.bg} ${style.text} border ${style.border}`}>
+                                                                            {style.label}
+                                                                        </span>
+                                                                    </td>
+                                                                </tr>
+                                                            );
+                                                        })
+                                                    )}
+                                                </tbody>
+                                            </table>
                                         </div>
                                     </div>
                                 </motion.div>
@@ -1390,7 +1659,7 @@ export default function Dashboard() {
                                             <h3 className="text-xl font-bold text-white">Network Validators</h3>
                                             {isAuthed && allValidators.length > 0 && (
                                                 <p className="text-xs text-slate-400 mt-0.5">
-                                                    {validatorStats.active_validators ?? 0} Active (Online) • {(validatorStats.total_validators ?? allValidators.length) - (validatorStats.active_validators ?? 0)} Standby (Offline) • Avg Uptime: {validatorStats.avg_uptime ?? 0}%
+                                                    {validatorStats.active_validators ?? 0} Active (Online) • {(validatorStats.total_validators ?? allValidators.length) - (validatorStats.active_validators ?? 0)} Standby (Offline) • Avg Uptime: {validatorStats.avg_uptime != null ? `${validatorStats.avg_uptime}%` : '—'}
                                                 </p>
                                             )}
                                         </div>
@@ -1607,11 +1876,10 @@ export default function Dashboard() {
                                                     onChange={e => setAlertFilterSeverity(e.target.value)}
                                                     className="w-full bg-slate-900 border border-slate-700 rounded-lg text-sm text-slate-200 px-3 py-2 outline-none focus:border-blue-500"
                                                 >
-                                                    <option value="">All Tiers</option>
+                                                    <option value="">All Alert Tiers</option>
                                                     <option value="critical">Critical</option>
                                                     <option value="high">High</option>
                                                     <option value="medium">Medium</option>
-                                                    <option value="low">Normal</option>
                                                 </select>
                                             </div>
 
@@ -1770,6 +2038,23 @@ export default function Dashboard() {
                                                                             <span>Confidence: {alert.model_confidence}%</span>
                                                                         </>
                                                                     )}
+                                                                    {alert.sender && (
+                                                                        <>
+                                                                            <span>•</span>
+                                                                            <span className="font-mono">From: {alert.sender.substring(0, 10)}...</span>
+                                                                        </>
+                                                                    )}
+                                                                    {alert.value != null && (
+                                                                        <>
+                                                                            <span>•</span>
+                                                                            <span>{Number(alert.value).toLocaleString()} {alert.asset_symbol || 'QIE'}</span>
+                                                                        </>
+                                                                    )}
+                                                                    {alert.features_used?.flagged_wallet_match && (
+                                                                        <span className="px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 border border-red-500/30 text-[10px] font-semibold">
+                                                                            Watchlist Match
+                                                                        </span>
+                                                                    )}
                                                                 </div>
                                                             </div>
                                                         </div>
@@ -1899,6 +2184,62 @@ export default function Dashboard() {
                                         </div>
                                     </div>
 
+                                    {/* Bridge Liquidity Distribution Chart */}
+                                    <div className="bg-slate-800 p-6 rounded-2xl border border-slate-700 shadow-xl">
+                                        <div className="flex justify-between items-center mb-6">
+                                            <div>
+                                                <h3 className="text-lg font-bold text-white">Bridge Route Liquidity Distribution</h3>
+                                                <p className="text-xs text-slate-400 mt-0.5">Aggregated QIE volume across monitored cross-chain bridge routes</p>
+                                            </div>
+                                            <span className="text-xs text-slate-400 font-mono">liquidity-telemetry</span>
+                                        </div>
+                                        <div className="h-64 w-full">
+                                            {!isAuthed ? (
+                                                <div className="h-full flex items-center justify-center text-slate-400 text-sm">
+                                                    Connect wallet to inspect bridge liquidity distribution.
+                                                </div>
+                                            ) : bridgeRoutes.length === 0 ? (
+                                                <div className="h-full flex flex-col items-center justify-center text-slate-500 text-sm">
+                                                    <BarChart3 className="w-8 h-8 mb-2 opacity-30" />
+                                                    <span>No bridge liquidity telemetry recorded yet</span>
+                                                </div>
+                                            ) : (
+                                                <Bar
+                                                    data={{
+                                                        labels: bridgeRoutes.slice(0, 8).map(r => r.chain || 'Unknown'),
+                                                        datasets: [
+                                                            {
+                                                                label: 'Liquidity Volume (QIE)',
+                                                                data: bridgeRoutes.slice(0, 8).map(r => Number(r.volume || 0)),
+                                                                backgroundColor: '#10b981',
+                                                                borderRadius: 6,
+                                                            },
+                                                        ],
+                                                    }}
+                                                    options={{
+                                                        responsive: true,
+                                                        maintainAspectRatio: false,
+                                                        plugins: {
+                                                            legend: { display: false },
+                                                            tooltip: { mode: 'index', intersect: false },
+                                                        },
+                                                        scales: {
+                                                            x: {
+                                                                grid: { display: false, drawBorder: false },
+                                                                ticks: { color: '#94a3b8' },
+                                                            },
+                                                            y: {
+                                                                beginAtZero: true,
+                                                                grid: { color: '#334155', drawBorder: false },
+                                                                ticks: { color: '#94a3b8' },
+                                                            },
+                                                        },
+                                                    }}
+                                                />
+                                            )}
+                                        </div>
+                                    </div>
+
                                     {/* Cross-Chain Bridge Routes (Paginated 5 per page) */}
                                     <div className="bg-slate-800 rounded-2xl border border-slate-700 overflow-hidden">
                                         <div className="p-6 border-b border-slate-700/60 flex justify-between items-center">
@@ -2001,6 +2342,61 @@ export default function Dashboard() {
                         </AnimatePresence>
                     </div>
                 </div>
+
+                {/* Live Alert Toast Notifications */}
+                {toastAlerts.length > 0 && (
+                    <div className="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm w-full px-4 sm:px-0 pointer-events-none">
+                        {toastAlerts.map((toast) => {
+                            const sev = (toast.severity || 'high').toLowerCase();
+                            const style = SEVERITY_STYLES[sev] || SEVERITY_STYLES.high;
+                            const Icon = style.icon;
+                            const alertId = toast.id ?? toast.alert_id;
+                            return (
+                                <div
+                                    key={toast._toastKey}
+                                    className={`pointer-events-auto ${style.bg} ${style.border} bg-slate-900/95 backdrop-blur-md border rounded-xl p-3.5 shadow-2xl flex items-start gap-3`}
+                                >
+                                    <Icon className={`${style.text} w-4 h-4 mt-0.5 shrink-0`} />
+                                    <div className="min-w-0 flex-1">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className={`text-xs font-bold uppercase ${style.text}`}>{style.label} Alert</span>
+                                            <button
+                                                type="button"
+                                                onClick={() => setToastAlerts(prev => prev.filter(t => t._toastKey !== toast._toastKey))}
+                                                className="text-slate-400 hover:text-white"
+                                                aria-label="Dismiss notification"
+                                            >
+                                                <X className="w-3.5 h-3.5" />
+                                            </button>
+                                        </div>
+                                        <p className="text-xs text-slate-200 mt-1 line-clamp-2">{toast.reason || toast.message || 'Security alert triggered'}</p>
+                                        <div className="mt-2 flex items-center gap-2">
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setActiveSection('alerts');
+                                                    setToastAlerts(prev => prev.filter(t => t._toastKey !== toast._toastKey));
+                                                }}
+                                                className="text-[11px] text-blue-400 hover:text-blue-300 font-medium"
+                                            >
+                                                Inspect
+                                            </button>
+                                            {alertId && !toast.is_resolved && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleResolveAlert(alertId)}
+                                                    className="text-[11px] text-emerald-400 hover:text-emerald-300 font-medium"
+                                                >
+                                                    Mark Resolved
+                                                </button>
+                                            )}
+                                        </div>
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                )}
             </main>
         </div>
     );
@@ -2075,9 +2471,7 @@ function MetricCard({ label, value, icon: Icon, color, description }) {
                     <Icon className="w-6 h-6" />
                 </div>
             </div>
-            <div className="w-full bg-slate-700 h-1.5 rounded-full overflow-hidden">
-                <div className={`h-full rounded-full ${color === 'red' ? 'bg-red-500' : 'bg-blue-500'} w-[70%]`}></div>
-            </div>
+            <div className={`w-full h-1 rounded-full ${color === 'red' ? 'bg-red-500/40' : color === 'green' ? 'bg-emerald-500/40' : color === 'purple' ? 'bg-purple-500/40' : 'bg-blue-500/40'}`}></div>
         </div>
     );
 }
