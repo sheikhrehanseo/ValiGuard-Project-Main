@@ -815,28 +815,47 @@ class QIENodeManager:
             }
     
     def get_validator_info(self, validator_address: str) -> Dict[str, Any]:
-        """Get information about a specific validator."""
+        """Get information about a specific validator via Tendermint ABCI or Cosmos REST fallback."""
         try:
-            query_result = self._rpc_call(
-                "abci_query",
-                {
-                    "path": f"/custom/staking/validator/{validator_address}",
-                    "data": "",
-                    "prove": False
-                }
-            )
-            
-            if not query_result:
-                return {
-                    "found": False,
-                    "message": "Validator not found",
-                    "data": {}
-                }
-            
+            if self.uses_tendermint_rpc():
+                query_result = self._rpc_call(
+                    "abci_query",
+                    {
+                        "path": f"/custom/staking/validator/{validator_address}",
+                        "data": "",
+                        "prove": False
+                    },
+                    timeout=3,
+                )
+                if query_result:
+                    response_obj = query_result.get("response") if isinstance(query_result, dict) else None
+                    if not isinstance(response_obj, dict) or response_obj.get("value"):
+                        return {
+                            "found": True,
+                            "message": "Validator found",
+                            "data": query_result
+                        }
+
+            # Fallback to QIE Cosmos SDK staking REST endpoint (QIE V3 / public gateway)
+            rest_url = f"{QIE_COSMOS_REST_URL.rstrip('/')}/cosmos/staking/v1beta1/validators/{validator_address}"
+            try:
+                resp = requests.get(rest_url, timeout=3)
+                if resp.ok:
+                    payload = resp.json()
+                    validator_data = payload.get("validator") if isinstance(payload, dict) else None
+                    if isinstance(validator_data, dict) and validator_data:
+                        return {
+                            "found": True,
+                            "message": "Validator found via Cosmos REST",
+                            "data": validator_data,
+                        }
+            except Exception as rest_exc:
+                logger.debug(f"Cosmos REST validator lookup failed: {rest_exc}")
+
             return {
-                "found": True,
-                "message": "Validator found",
-                "data": query_result
+                "found": False,
+                "message": "Validator not found",
+                "data": {}
             }
         except Exception as e:
             logger.error(f"Error getting validator info: {e}")
@@ -938,33 +957,58 @@ class QIENodeManager:
             if isinstance(address, str) and address.startswith(("0x", "0X")):
                 return self.query_evm_balance(address)
 
-            query_result = self._rpc_call(
-                "abci_query",
-                {
-                    "path": f"/custom/bank/balances/{address}",
-                    "data": "",
-                    "prove": False
-                }
-            )
-            
-            if not query_result:
-                return {
-                    "success": False,
-                    "balance": "0",
-                    "denom": "aqie",
-                    "message": "Address not found or no balance"
-                }
-            
-            response_data = query_result.get("response", {})
-            value = response_data.get("value", "")
-            
-            logger.info(f"Balance query for {address}: {value}")
-            
+            if self.uses_tendermint_rpc():
+                query_result = self._rpc_call(
+                    "abci_query",
+                    {
+                        "path": f"/custom/bank/balances/{address}",
+                        "data": "",
+                        "prove": False
+                    },
+                    timeout=3,
+                )
+                if query_result:
+                    response_data = query_result.get("response", {})
+                    value = response_data.get("value", "") if isinstance(response_data, dict) else ""
+                    if value:
+                        logger.info(f"Balance query for {address}: {value}")
+                        return {
+                            "success": True,
+                            "balance": value,
+                            "denom": "aqie",
+                            "message": "Balance retrieved successfully"
+                        }
+
+            # Fallback to Cosmos SDK REST bank balance endpoint
+            rest_url = f"{QIE_COSMOS_REST_URL.rstrip('/')}/cosmos/bank/v1beta1/balances/{address}"
+            try:
+                resp = requests.get(rest_url, timeout=3)
+                if resp.ok:
+                    payload = resp.json()
+                    balances = payload.get("balances") if isinstance(payload, dict) else None
+                    if isinstance(balances, list):
+                        for coin in balances:
+                            if isinstance(coin, dict) and coin.get("denom") in ("aqie", "uqie"):
+                                return {
+                                    "success": True,
+                                    "balance": str(coin.get("amount", "0")),
+                                    "denom": coin["denom"],
+                                    "message": "Balance retrieved via Cosmos REST",
+                                }
+                        return {
+                            "success": True,
+                            "balance": "0",
+                            "denom": "aqie",
+                            "message": "Account has zero balance",
+                        }
+            except Exception as rest_exc:
+                logger.debug(f"Cosmos REST balance fallback failed: {rest_exc}")
+
             return {
-                "success": True,
-                "balance": value,
+                "success": False,
+                "balance": "0",
                 "denom": "aqie",
-                "message": "Balance retrieved successfully"
+                "message": "Address not found or no balance"
             }
         except Exception as e:
             logger.error(f"Error querying balance: {e}")

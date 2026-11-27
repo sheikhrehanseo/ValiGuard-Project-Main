@@ -72,6 +72,25 @@ class SocketManager:
         """Publish a committed alert resolution."""
         self._emit("alert_resolved", alert, to=self.dashboard_room)
 
+    def emit_alert(self, alert: Dict[str, Any]) -> None:
+        """Publish a manually triggered or committed alert event to dashboard clients."""
+        timestamp = alert.get("timestamp") or alert.get("created_at") or datetime.utcnow()
+        score = alert.get("anomaly_score")
+        alert_id = alert.get("alert_id") or alert.get("id")
+        payload = {
+            "id": alert_id,
+            "alert_id": alert_id,
+            "tx_hash": alert.get("tx_hash") or alert.get("transaction_hash"),
+            "severity": str(alert.get("severity") or "medium").lower(),
+            "anomaly_score": score,
+            "risk_score": alert.get("risk_score", score),
+            "reason": alert.get("reason") or alert.get("message"),
+            "message": alert.get("message") or alert.get("reason") or "Security alert triggered",
+            "is_resolved": bool(alert.get("is_resolved", False)),
+            "timestamp": timestamp.isoformat() if hasattr(timestamp, "isoformat") else str(timestamp),
+        }
+        self._emit("new_alert", payload, to=self.dashboard_room)
+
     @staticmethod
     def _transaction_payload(transaction: Dict[str, Any]) -> Dict[str, Any]:
         timestamp = transaction.get("timestamp")

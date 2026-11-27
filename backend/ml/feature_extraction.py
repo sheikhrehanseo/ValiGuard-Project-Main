@@ -9,9 +9,18 @@ Features extracted:
 """
 
 from datetime import datetime, timedelta
-from typing import List, Optional, Tuple
+from typing import Any, Iterable, List, Optional, Tuple
 import numpy as np
 from collections import deque
+
+
+def _as_naive_utc(ts: Optional[datetime]) -> datetime:
+    """Normalize optional aware timestamps to naive UTC for consistent window arithmetic."""
+    if ts is None:
+        return datetime.utcnow()
+    if getattr(ts, "tzinfo", None) is not None:
+        return ts.replace(tzinfo=None)
+    return ts
 
 
 class FeatureExtractor:
@@ -110,7 +119,7 @@ class FeatureExtractor:
             )
         return np.array(features)
 
-    def compute_value_spike_ratio(self, transaction) -> float:
+    def compute_value_spike_ratio(self, transaction, exclude_latest: bool = False) -> float:
         """
         Compute the unclipped ratio of the transaction's value relative to the
         historical baseline prior to including the current transaction.
@@ -125,9 +134,8 @@ class FeatureExtractor:
         if value <= 0:
             return 0.0
 
-        # Exclude the most recently appended value if _update_history already ran
         history_list = list(self._value_history)
-        if history_list and history_list[-1] == value and len(history_list) > 1:
+        if exclude_latest and history_list:
             prior_values = [v for v in history_list[:-1] if v > 0]
         else:
             prior_values = [v for v in history_list if v > 0]
@@ -145,6 +153,43 @@ class FeatureExtractor:
             return 1.0
 
         return round(value / baseline_ref, 2)
+
+    def compute_traffic_rate_ratio(
+        self,
+        timestamp: Optional[datetime] = None,
+        short_window_minutes: int = 5,
+    ) -> float:
+        """Compare recent short-window traffic velocity against the 24h rolling baseline."""
+        if len(self._history) < 10:
+            return 1.0
+
+        ts_now = _as_naive_utc(timestamp)
+        cutoff_time = ts_now - timedelta(hours=self.rolling_window_hours)
+        window_ts = [
+            _as_naive_utc(ts)
+            for ts, _, _ in self._history
+            if cutoff_time <= _as_naive_utc(ts) <= ts_now
+        ]
+        if len(window_ts) < 5:
+            return 1.0
+
+        earliest = min(window_ts)
+        span_minutes = max((ts_now - earliest).total_seconds() / 60.0, 60.0)
+        span_minutes = min(span_minutes, float(self.rolling_window_hours * 60))
+        slots = max(span_minutes / float(max(short_window_minutes, 1)), 1.0)
+        baseline_per_slot = max(len(window_ts) / slots, 1.0)
+
+        short_cutoff = ts_now - timedelta(minutes=max(short_window_minutes, 1))
+        short_count = sum(1 for ts in window_ts if ts >= short_cutoff) + 1
+        return round(float(short_count / baseline_per_slot), 3)
+
+    def hydrate_from_transactions(self, transactions: Iterable[Any]) -> int:
+        """Populate rolling history buffers from persisted transactions in chronological order."""
+        count = 0
+        for tx in transactions:
+            self._update_history(tx)
+            count += 1
+        return count
     
     def _extract_value_feature(self, transaction) -> float:
         """
@@ -195,7 +240,7 @@ class FeatureExtractor:
         if not sender or sender == "unknown":
             return 0.0
 
-        timestamp = transaction.timestamp or datetime.utcnow()
+        timestamp = _as_naive_utc(getattr(transaction, "timestamp", None))
         
         # Get relevant history
         if historical_transactions is not None:
@@ -208,8 +253,8 @@ class FeatureExtractor:
         
         cutoff_time = timestamp - timedelta(hours=self.rolling_window_hours)
         window_entries = [
-            (ts, s) for ts, s, _ in history
-            if ts >= cutoff_time and s and s != "unknown"
+            (_as_naive_utc(ts), s) for ts, s, _ in history
+            if _as_naive_utc(ts) >= cutoff_time and s and s != "unknown"
         ]
         recent_all = len(window_entries)
         if recent_all <= 0:
@@ -222,13 +267,25 @@ class FeatureExtractor:
             return -1.0
 
         unique_senders = max(len({s for _, s in window_entries}), 1)
-        expected_per_sender = recent_all / float(unique_senders)
-        if expected_per_sender <= 0:
-            return 0.0
-
-        # Include the current transaction in the active sender's burst count
         sender_active_count = float(recent_sender + 1)
-        deviation = (sender_active_count / expected_per_sender) - 1.0
+
+        # Short-window burst density (catches rapid floods even when one sender dominates traffic)
+        burst_cutoff = timestamp - timedelta(minutes=5)
+        short_sender_count = (
+            sum(1 for ts, s in window_entries if s == sender and ts >= burst_cutoff) + 1
+        )
+        burst_deviation = float(short_sender_count - 1) if short_sender_count >= 4 else -1.0
+
+        if unique_senders > 1:
+            other_count = recent_all - recent_sender
+            peer_avg = other_count / float(unique_senders - 1)
+            peer_deviation = (sender_active_count / max(peer_avg, 1.0)) - 1.0
+            deviation = max(peer_deviation, burst_deviation)
+        else:
+            # Solo sender in a quiet window: normal spacing stays <= 0; rapid 5-min burst triggers
+            solo_expected = max(float(recent_all), 3.0)
+            solo_deviation = (sender_active_count / solo_expected) - 1.0
+            deviation = max(solo_deviation, burst_deviation)
 
         # Normalize to [-1.0, 10.0]
         return float(min(max(deviation, -1.0), 10.0))
@@ -245,7 +302,7 @@ class FeatureExtractor:
         Returns:
             Tuple of (hour_sin, hour_cos, day_sin, day_cos)
         """
-        timestamp = transaction.timestamp or datetime.utcnow()
+        timestamp = _as_naive_utc(getattr(transaction, "timestamp", None))
         
         # Hour of day (0-23)
         hour = timestamp.hour + timestamp.minute / 60.0
@@ -263,7 +320,7 @@ class FeatureExtractor:
     
     def _update_history(self, transaction) -> None:
         """Update rolling history with new transaction."""
-        timestamp = transaction.timestamp or datetime.utcnow()
+        timestamp = _as_naive_utc(getattr(transaction, "timestamp", None))
         sender = transaction.sender
         value = float(transaction.value) if transaction.value is not None else 0.0
         

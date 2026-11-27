@@ -27,6 +27,35 @@ _NEW_ENUM = sa.Enum('LOW', 'MEDIUM', 'HIGH', 'CRITICAL', name='severitylevel')
 
 
 def upgrade() -> None:
+    bind = op.get_bind()
+    if bind.dialect.name == "postgresql":
+        op.execute(
+            """
+            DO $$
+            BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'severitylevel') THEN
+                    CREATE TYPE severitylevel AS ENUM ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL');
+                END IF;
+            END$$;
+            """
+        )
+        op.execute(
+            """
+            ALTER TABLE alerts
+            ALTER COLUMN severity TYPE severitylevel
+            USING (
+                CASE severity::text
+                    WHEN 'INFO' THEN 'LOW'
+                    WHEN 'WARNING' THEN 'MEDIUM'
+                    WHEN 'ERROR' THEN 'HIGH'
+                    ELSE severity::text
+                END
+            )::severitylevel;
+            """
+        )
+        op.execute("DROP TYPE IF EXISTS alertseverity;")
+        return
+
     # 1) Remap stored values onto the canonical tiers BEFORE touching the
     #    column type, so the CHECK constraint never sees a bad value.
     op.execute("UPDATE alerts SET severity = 'LOW' WHERE severity = 'INFO'")
@@ -44,6 +73,35 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    bind = op.get_bind()
+    if bind.dialect.name == "postgresql":
+        op.execute(
+            """
+            DO $$
+            BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'alertseverity') THEN
+                    CREATE TYPE alertseverity AS ENUM ('INFO', 'WARNING', 'ERROR', 'CRITICAL');
+                END IF;
+            END$$;
+            """
+        )
+        op.execute(
+            """
+            ALTER TABLE alerts
+            ALTER COLUMN severity TYPE alertseverity
+            USING (
+                CASE severity::text
+                    WHEN 'LOW' THEN 'INFO'
+                    WHEN 'MEDIUM' THEN 'WARNING'
+                    WHEN 'HIGH' THEN 'ERROR'
+                    ELSE severity::text
+                END
+            )::alertseverity;
+            """
+        )
+        # Keep severitylevel because anomaly_detections still depends on it.
+        return
+
     # Reverse the value mapping, losing the Low tier distinction (low -> info).
     op.execute("UPDATE alerts SET severity = 'INFO' WHERE severity = 'LOW'")
     op.execute("UPDATE alerts SET severity = 'WARNING' WHERE severity = 'MEDIUM'")

@@ -233,6 +233,10 @@ def score_and_persist_transaction(
     features_used["chains_available"] = (
         source_chain is not None and destination_chain is not None
     )
+    if "flagged_wallet_match" in score_result:
+        features_used["flagged_wallet_match"] = bool(score_result["flagged_wallet_match"])
+    if score_result.get("traffic_sensitivity") is not None:
+        features_used["traffic_sensitivity"] = float(score_result["traffic_sensitivity"])
 
     reason = score_result.get("reason")
     if raw_entry:

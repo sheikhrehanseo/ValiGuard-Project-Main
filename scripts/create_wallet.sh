@@ -192,7 +192,7 @@ echo -e "     Visit: https://docs.qie.digital/how-to-become-a-validator-on-qie-v
 echo -e "     You need QIE coins for staking"
 echo ""
 echo -e "  ${CYAN}2. Create Validator${NC}"
-echo -e "     Run: bash scripts/create_validator.sh"
+echo -e "     Run: bash scripts/complete_validator_registration.sh"
 echo -e "     (You'll need coins in your wallet first)"
 echo ""
 echo -e "  ${CYAN}3. Monitor Your Validator${NC}"

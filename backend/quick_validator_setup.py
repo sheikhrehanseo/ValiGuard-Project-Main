@@ -63,14 +63,19 @@ def check_qie_installation():
         print_status("✅ QIE binary found in Windows", 'success')
         return 'windows', ''
     
-    print_status("❌ QIE not installed", 'error')
-    print_status("\n📋 To install QIE:", 'warning')
-    print_status("   Option 1 (WSL - Recommended):", 'info')
+    release_tag = os.getenv("QIE_RELEASE_TAG", "QIE-Mainnet-V6")
+    download_url = f"https://github.com/qieadmin/qiev3-mainnet/releases/download/{release_tag}/qied"
+
+    print_status("❌ QIE not installed locally", 'error')
+    print_status("\n📋 Options on Windows / Linux:", 'warning')
+    print_status("   Option 1 (Windows Remote RPC + MetaMask - Recommended):", 'info')
+    print_status('   python backend/qie_setup_manager.py setup --target remote --remote-sync-check', 'info')
+    print_status("\n   Option 2 (WSL Linux Node):", 'info')
     print_status('   wsl bash scripts/install_qie.sh', 'info')
-    print_status("\n   Option 2 (Manual):", 'info')
-    print_status('   1. Download: https://github.com/qieadmin/qiev3-mainnet/releases/download/v3/qiemainnetv3.zip', 'info')
-    print_status('   2. Extract to ~/.qie/', 'info')
-    print_status('   3. Run: bash scripts/init_qie_node.sh', 'info')
+    print_status("\n   Option 3 (Docker Container / Manual Linux ELF binary):", 'info')
+    print_status(f'   1. Download Linux qied binary: {download_url}', 'info')
+    print_status('   2. Or run: python backend/qie_setup_manager.py setup --target docker', 'info')
+    print_status('   3. Inside Linux/WSL: bash scripts/init_qie_node.sh', 'info')
     
     return None, None
 

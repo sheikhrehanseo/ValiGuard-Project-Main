@@ -11,8 +11,10 @@ set -euo pipefail
 
 #########################################
 # User-configurable defaults
-DOWNLOAD_URL="https://github.com/qieadmin/qiev3-mainnet/releases/download/v3/qiemainnetv3.zip"
-# Optional: a URL that serves the SHA256 checksum for the ZIP (if available)
+# Official QIE releases ship a single Linux ELF binary named `qied`.
+QIE_RELEASE_TAG="${QIE_RELEASE_TAG:-QIE-Mainnet-V6}"
+DOWNLOAD_URL="${QIE_DOWNLOAD_URL:-https://github.com/qieadmin/qiev3-mainnet/releases/download/${QIE_RELEASE_TAG}/qied}"
+# Optional: a URL that serves the SHA256 checksum (if available)
 CHECKSUM_URL=""
 
 # Directories and environment variables
@@ -73,32 +75,31 @@ if ! check_internet; then
   fatal "No internet connectivity detected. Please check your network and retry."
 fi
 
-# Ensure common helper tools exist for archive operations
-if ! command -v unzip >/dev/null 2>&1; then
-  log "'unzip' not found. Attempting to continue; installer will try to use available tools. On Linux/macOS install 'unzip' first for best results."
+if [ ! "$(uname -s)" = "Linux" ]; then
+  log "Non-Linux host detected ($(uname -s)). Official qied releases are Linux ELF binaries; run inside WSL (wsl bash scripts/install_qie.sh), Docker (python backend/qie_setup_manager.py setup --target docker), or remote RPC mode (--target remote)."
 fi
 
 mkdir -p "$QIE_NODE_DIR"
 mkdir -p "$QIE_HOME"
 
-DL_ZIP="$TMPDIR/qiemainnetv3.zip"
+DL_FILE="$TMPDIR/qied-download"
 
 #########################################
-# 2) Download QIE binary bundle
-log "Downloading QIE package from: $DOWNLOAD_URL"
-rm -f "$DL_ZIP"
-download_file "$DOWNLOAD_URL" "$DL_ZIP" || fatal "Download failed: $DOWNLOAD_URL"
+# 2) Download QIE binary (or optional ZIP override)
+log "Downloading QIE binary from: $DOWNLOAD_URL"
+rm -f "$DL_FILE"
+download_file "$DOWNLOAD_URL" "$DL_FILE" || fatal "Download failed: $DOWNLOAD_URL"
 
 # Verify download size / presence
-if [ ! -s "$DL_ZIP" ]; then
-  fatal "Downloaded file is empty or missing: $DL_ZIP"
+if [ ! -s "$DL_FILE" ]; then
+  fatal "Downloaded file is empty or missing: $DL_FILE"
 fi
 
 if [ -n "$CHECKSUM_URL" ]; then
   log "Checksum URL provided, validating sha256"
   CHECKSUM_EXPECTED="$(curl -fsS "$CHECKSUM_URL" 2>/dev/null | tr -d '\r\n' )" || true
   if [ -n "$CHECKSUM_EXPECTED" ]; then
-    CHECKSUM_ACTUAL="$(sha256_file "$DL_ZIP")"
+    CHECKSUM_ACTUAL="$(sha256_file "$DL_FILE")"
     if [ -z "$CHECKSUM_ACTUAL" ]; then
       err "No sha256 tool available to validate checksum. Skipping checksum validation."
     elif [ "$CHECKSUM_ACTUAL" != "$CHECKSUM_EXPECTED" ]; then
@@ -114,36 +115,44 @@ else
 fi
 
 #########################################
-# 3) Extract binary and set permissions
-log "Extracting QIE bundle to: $QIE_NODE_DIR"
-if command -v unzip >/dev/null 2>&1; then
-  unzip -o "$DL_ZIP" -d "$QIE_NODE_DIR" || fatal "Failed to unzip archive"
-else
-  # fallback using busybox/unzip inside some environments
-  fatal "'unzip' is required to extract the package. Please install 'unzip' and re-run the script."
-fi
+# 3) Install binary and set permissions
+QIED_BIN=""
+MAGIC_BYTES="$(LC_ALL=C head -c 4 "$DL_FILE" 2>/dev/null || true)"
+if [[ "$DOWNLOAD_URL" == *.zip ]] || [[ "$MAGIC_BYTES" == PK* ]]; then
+  log "Extracting QIE ZIP archive to: $QIE_NODE_DIR"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -o "$DL_FILE" -d "$QIE_NODE_DIR" || fatal "Failed to unzip archive"
+  else
+    fatal "'unzip' is required to extract a ZIP archive."
+  fi
 
-# The package typically contains 'QIEV3Mainnet/qied' - try to locate the binary
-if [ -x "$QIE_NODE_DIR/QIEV3Mainnet/qied" ]; then
-  QIED_BIN="$QIE_NODE_DIR/QIEV3Mainnet/qied"
-elif [ -x "$QIE_NODE_DIR/qied" ]; then
+  if [ -x "$QIE_NODE_DIR/QIEV3Mainnet/qied" ]; then
+    QIED_BIN="$QIE_NODE_DIR/QIEV3Mainnet/qied"
+  elif [ -x "$QIE_NODE_DIR/qied" ]; then
+    QIED_BIN="$QIE_NODE_DIR/qied"
+  else
+    QIED_BIN="$(find "$QIE_NODE_DIR" -type f -name qied 2>/dev/null | head -n1 || true)"
+  fi
+else
+  log "Installing standalone QIE ELF binary to: $QIE_NODE_DIR/qied"
+  cp "$DL_FILE" "$QIE_NODE_DIR/qied"
   QIED_BIN="$QIE_NODE_DIR/qied"
-else
-  # Try to find any qied inside extracted tree
-  QIED_BIN="$(find "$QIE_NODE_DIR" -type f -name qied -perm /a+x 2>/dev/null | head -n1 || true)"
 fi
 
-if [ -z "$QIED_BIN" ]; then
-  # make qied executable if present but not marked executable
-  POSSIBLE="$(find "$QIE_NODE_DIR" -type f -name qied 2>/dev/null | head -n1 || true)"
-  if [ -n "$POSSIBLE" ]; then
-    chmod +x "$POSSIBLE" || true
-    QIED_BIN="$POSSIBLE"
+if [ -n "$QIED_BIN" ] && [ -f "$QIED_BIN" ]; then
+  chmod +x "$QIED_BIN" || true
+  if [ "$QIED_BIN" != "$QIE_HOME/qied" ]; then
+    cp "$QIED_BIN" "$QIE_HOME/qied"
+    chmod +x "$QIE_HOME/qied" || true
   fi
 fi
 
-[ -n "$QIED_BIN" ] || fatal "Could not locate the 'qied' binary after extraction. Please inspect $QIE_NODE_DIR"
+[ -n "$QIED_BIN" ] || fatal "Could not locate the 'qied' binary after download/extraction."
 log "Found qied binary: $QIED_BIN"
+
+if [ "$(uname -s)" != "Linux" ]; then
+  fatal "Downloaded Linux ELF qied binary to $QIED_BIN, which cannot execute directly on $(uname -s). Re-run inside WSL or use --target remote / --target docker."
+fi
 
 # Optionally install to a system-wide PATH if running on Linux/macOS with sudo privileges
 if [ "$(uname -s)" = "Linux" ] || [ "$(uname -s)" = "Darwin" ]; then
@@ -194,6 +203,9 @@ if [ -f "$APP_TOML" ]; then
   else
     printf "\n# added by installer\nlog_level = \"${LOG_LEVEL}\"\n" >> "$APP_TOML"
   fi
+  if grep -q 'minimum-gas-prices' "$APP_TOML" 2>/dev/null; then
+    sed -i.bak -E 's|minimum-gas-prices = ""|minimum-gas-prices = "10000000000aqie"|g' "$APP_TOML" || true
+  fi
 else
   err "App config file not found: $APP_TOML"
 fi
@@ -227,7 +239,7 @@ log "qied binary: $QIED_BIN"
 cat <<'EOF'
 Next steps (suggested):
  - Add qied to your PATH (example):
-     export PATH="$HOME/qie-node/QIEV3Mainnet:$PATH"
+     export PATH="$HOME/qie-node:$HOME/.qie:$PATH"
  - Initialize further configs, create keys, and (optionally) copy the binary to /usr/local/bin on Linux/macOS.
  - Start the node:
      qied start --home "$QIE_HOME"

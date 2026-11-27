@@ -4,13 +4,14 @@ Generates synthetic transaction data, exports the 1,600-row dataset to CSV,
 trains the Isolation Forest model, and evaluates on anomalies.
 """
 
+import argparse
 import csv
 import json
 import os
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 import numpy as np
 from dataclasses import dataclass
 from sklearn.ensemble import IsolationForest
@@ -252,7 +253,7 @@ def train_isolation_forest(
         max_samples='auto',
         contamination=contamination,
         random_state=random_state,
-        n_jobs=-1
+        n_jobs=1
     )
     
     model.fit(normal_features)
@@ -370,23 +371,92 @@ def save_model(
     return model_path, metrics_path
 
 
-def main():
+def load_transactions_from_db(
+    db_url: Optional[str] = None,
+    limit: int = 5000,
+) -> Tuple[List[MockTransaction], List[MockTransaction]]:
+    """Load chronological persisted transactions from the database for optional retraining."""
+    from database.db import DatabaseConfig, DatabaseManager
+    from database.models import Transaction
+
+    db_manager = DatabaseManager(DatabaseConfig(db_url=db_url))
+    with db_manager.get_session() as session:
+        rows = (
+            session.query(Transaction)
+            .filter(Transaction.value.isnot(None))
+            .order_by(Transaction.timestamp.asc(), Transaction.id.asc())
+            .limit(limit)
+            .all()
+        )
+
+    normal_txs: List[MockTransaction] = []
+    anomaly_txs: List[MockTransaction] = []
+    for row in rows:
+        item = MockTransaction(
+            value=round(float(row.value or 0.0), 6),
+            sender=row.sender or "unknown",
+            timestamp=row.timestamp or datetime.utcnow(),
+        )
+        if row.is_flagged:
+            anomaly_txs.append(item)
+        else:
+            normal_txs.append(item)
+    return normal_txs, anomaly_txs
+
+
+def main(argv: Optional[List[str]] = None):
     """Main training pipeline."""
+    parser = argparse.ArgumentParser(description="ValiGuard AI - Isolation Forest Training")
+    parser.add_argument(
+        "--from-db",
+        action="store_true",
+        help="Train baseline on persisted database transactions instead of synthetic data",
+    )
+    parser.add_argument(
+        "--db-url",
+        default=None,
+        help="Optional database URL override when using --from-db",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=5000,
+        help="Maximum persisted transactions to load with --from-db",
+    )
+    args = parser.parse_args(argv)
+
     print("=" * 60)
     print("ValiGuard AI - Isolation Forest Training")
     print("=" * 60)
-    
+
     # Resolve output directory relative to backend/ml/models regardless of CWD
     default_output_dir = str(_CURRENT_DIR / "models")
-    
-    # Generate data
-    print("\n[1/6] Generating synthetic normal transactions...")
-    normal_txs = generate_normal_transactions(n_samples=1500)
-    print(f"      Generated {len(normal_txs)} normal transactions")
-    
-    print("\n[2/6] Generating synthetic anomalies...")
-    anomaly_txs = generate_anomaly_transactions(n_samples=100)
-    print(f"      Generated {len(anomaly_txs)} anomalous transactions")
+
+    if args.from_db:
+        print("\n[1/6] Loading persisted transactions from database...")
+        normal_txs, anomaly_txs = load_transactions_from_db(
+            db_url=args.db_url, limit=args.limit
+        )
+        if len(normal_txs) < 50:
+            raise ValueError(
+                f"Insufficient normal DB transactions for --from-db training "
+                f"(found {len(normal_txs)}, need at least 50)."
+            )
+        print(f"      Loaded {len(normal_txs)} normal and {len(anomaly_txs)} flagged transactions")
+        if not anomaly_txs:
+            print("\n[2/6] No flagged DB rows found; using synthetic anomalies for evaluation...")
+            anomaly_txs = generate_anomaly_transactions(n_samples=100)
+        else:
+            print(f"\n[2/6] Using {len(anomaly_txs)} flagged DB transactions for evaluation...")
+    else:
+        # Generate data
+        print("\n[1/6] Generating synthetic normal transactions...")
+        normal_txs = generate_normal_transactions(n_samples=1500)
+        print(f"      Generated {len(normal_txs)} normal transactions")
+
+        print("\n[2/6] Generating synthetic anomalies...")
+        anomaly_txs = generate_anomaly_transactions(n_samples=100)
+        print(f"      Generated {len(anomaly_txs)} anomalous transactions")
     
     # Extract features
     print("\n[3/6] Extracting features...")
@@ -401,8 +471,8 @@ def main():
     anomaly_features = extractor.extract_batch(anomaly_txs)
     print(f"      Anomaly features shape: {anomaly_features.shape}")
 
-    # Save 1,600-row dataset to CSV
-    print("\n[4/6] Exporting 1,600-row training dataset to CSV...")
+    # Save dataset to CSV
+    print("\n[4/6] Exporting training dataset to CSV...")
     csv_path = save_training_dataset_csv(
         normal_txs=normal_txs,
         normal_features=normal_features,

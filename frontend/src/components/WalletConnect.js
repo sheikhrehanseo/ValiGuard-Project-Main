@@ -146,7 +146,7 @@ export default function WalletConnect({ onConnect }) {
                 const demoWallet = await getDemoWallet();
                 const signMessage = (msg) => demoWallet.signMessage(msg);
                 setWalletContext({ address: demoWallet.address, signMessage });
-                setBalance("1,000.00");
+                setBalance("1000.00");
                 const ok = await signInWithBackend(demoWallet.address, signMessage);
                 if (ok) {
                     setWalletAddress(demoWallet.address);

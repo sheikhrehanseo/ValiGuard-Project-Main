@@ -16,17 +16,22 @@ if [ -z "$ADDRESS" ]; then
 fi
 
 if [ -z "$ADDRESS" ]; then
-   # Hardcoded fallback from guide if detection fails
-   ADDRESS="qie1ycctf3drjw6fzjpsdlxt6hh0muaasyhtl9ndld"
-   echo "⚠️  Could not detect address automatically, using saved address:"
+    ADDRESS="${QIE_VALIDATOR_ADDRESS:-}"
+fi
+
+if [ -z "$ADDRESS" ]; then
+   echo "❌ Could not detect validator wallet address automatically."
+   echo "   Create the wallet first (bash scripts/create_wallet.sh) or set QIE_VALIDATOR_ADDRESS."
+   exit 1
 fi
 echo "Address: $ADDRESS"
 echo ""
 
 # 2. Check Balance
 echo "📋 Step 2: Current Balance"
+QIE_CHAIN_ID="${QIE_CHAIN_ID:-qie_1990-1}"
 # Try json output first (cleaner)
-~/.qie/qied query bank balances $ADDRESS --chain-id qie_1990-1 --node tcp://localhost:26657 --output text 2>&1
+~/.qie/qied query bank balances "$ADDRESS" --chain-id "$QIE_CHAIN_ID" --node tcp://localhost:26657 --output text 2>&1
 echo ""
 
 # 3. Instructions

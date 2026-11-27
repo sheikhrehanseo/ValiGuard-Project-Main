@@ -47,7 +47,12 @@ class DatabaseConfig:
             db_url: Database URL (uses env var or SQLite by default)
             echo_sql: Enable SQL logging
         """
-        self.db_url = db_url or self._get_db_url()
+        raw_url = db_url or self._get_db_url()
+        if raw_url.startswith("postgres://"):
+            raw_url = "postgresql+psycopg://" + raw_url[len("postgres://"):]
+        elif raw_url.startswith("postgresql://"):
+            raw_url = "postgresql+psycopg://" + raw_url[len("postgresql://"):]
+        self.db_url = raw_url
         url = make_url(self.db_url)
         if url.drivername.startswith("sqlite") and url.database not in (None, "", ":memory:"):
             database_path = Path(url.database)
@@ -104,7 +109,15 @@ class DatabaseConfig:
             engine_kwargs["pool_recycle"] = 3600
         
         engine = create_engine(self.db_url, **engine_kwargs)
-        
+
+        if self.is_sqlite and ":memory:" not in self.db_url and not self.db_url.endswith("sqlite://"):
+            @event.listens_for(engine, "connect")
+            def _configure_sqlite_wal(dbapi_connection, _connection_record):
+                cursor = dbapi_connection.cursor()
+                cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA synchronous=NORMAL")
+                cursor.close()
+
         # Add logging for SQLAlchemy events in debug mode
         if self.echo_sql:
             @event.listens_for(engine, "before_cursor_execute")
