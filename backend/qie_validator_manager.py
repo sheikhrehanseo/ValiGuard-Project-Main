@@ -10,20 +10,19 @@ Handles validator registration, verification, and monitoring:
 - Verify validator status
 - Monitor validator performance
 
-Reference: 
+Reference:
 - Register: https://docs.qie.digital/how-to-become-a-validator-on-qie-v3/8.-register-your-validator
 - Verify: https://docs.qie.digital/how-to-become-a-validator-on-qie-v3/9.-verify-your-validator
 """
 
-import os
-import sys
 import json
-import subprocess
 import logging
-from pathlib import Path
-from typing import Dict, Optional, Any, List
+import os
+import subprocess
+import sys
+import time
 from dataclasses import dataclass
-import requests
+from typing import Any, Dict, List, Optional
 
 # Setup logging
 logging.basicConfig(
@@ -36,44 +35,35 @@ logger = logging.getLogger('qie_validator_manager')
 @dataclass
 class ValidatorConfig:
     """Validator configuration"""
-    # Public key (from tendermint show-validator)
     pubkey: Dict[str, str] = None
-    
-    # Staking amount (in aqie - smallest unit)
-    # 1 QIE = 1,000,000,000,000,000,000 aqie (10^18)
+
+    # 1 QIE = 10^18 aqie
     amount: str = "10000000000000000000000aqie"  # 10,000 QIE
-    
-    # Validator information
+
     moniker: str = "valiguard-ai-validator"
-    identity: str = ""  # Keybase identity (optional)
+    identity: str = ""
     website: str = "https://github.com/sunnyshin8/ValiGuard-AI"
-    security: str = ""  # Security contact
+    security: str = ""
     details: str = "ValiGuard AI - Cross-chain bridge monitoring and anomaly detection"
-    
-    # Commission rates (as decimals)
-    commission_rate: str = "0.1"  # 10%
-    commission_max_rate: str = "0.2"  # 20%
-    commission_max_change_rate: str = "0.01"  # 1% per day
-    
-    # Minimum self-delegation
+
+    commission_rate: str = "0.1"
+    commission_max_rate: str = "0.2"
+    commission_max_change_rate: str = "0.01"
+
     min_self_delegation: str = "1000"
-    
-    # Chain configuration
+
     chain_id: str = "qie_1990-1"
-    
-    # Node configuration
+
     qie_home: str = None
     qied_binary: str = None
     rpc_endpoint: str = "tcp://localhost:26657"
-    
-    # Wallet configuration
+
     wallet_name: str = "validator"
-    
-    # Gas configuration
+
     gas: str = "auto"
     gas_adjustment: str = "1.5"
     gas_prices: str = "10000000000aqie"
-    
+
     def __post_init__(self):
         if self.qie_home is None:
             self.qie_home = os.path.expanduser('~/.qieMainnetNode')
@@ -83,85 +73,61 @@ class ValidatorConfig:
 
 class QIEValidatorManager:
     """Manager for QIE validator operations"""
-    
+
     def __init__(self, config: Optional[ValidatorConfig] = None):
-        """
-        Initialize validator manager
-        
-        Args:
-            config: Validator configuration (uses defaults if None)
-        """
         self.config = config or ValidatorConfig()
-        
-        # Validate binary exists
+
         if not os.path.exists(self.config.qied_binary):
             logger.warning(f"⚠️  QIE binary not found at {self.config.qied_binary}")
-    
+
     def get_validator_pubkey(self) -> Optional[Dict[str, str]]:
-        """
-        Get validator public key from tendermint
-        
-        Returns:
-            Public key dict or None if failed
-        """
+        """Get validator public key from tendermint."""
         try:
             logger.info("🔑 Getting validator public key...")
-            
+
             result = subprocess.run(
                 [
                     self.config.qied_binary,
                     'tendermint',
                     'show-validator',
-                    '--home', self.config.qie_home
+                    '--home', self.config.qie_home,
                 ],
                 capture_output=True,
                 text=True,
-                timeout=10
+                timeout=10,
             )
-            
+
             if result.returncode != 0:
                 logger.error(f"❌ Failed to get validator public key: {result.stderr}")
                 return None
-            
-            # Parse public key JSON
+
             pubkey = json.loads(result.stdout.strip())
-            
-            logger.info(f"✅ Validator public key retrieved")
+
+            logger.info("✅ Validator public key retrieved")
             logger.info(f"   Type: {pubkey.get('@type', 'unknown')}")
             logger.info(f"   Key: {pubkey.get('key', 'unknown')}")
-            
+
             return pubkey
-            
+
         except Exception as e:
             logger.error(f"❌ Failed to get validator public key: {e}")
             return None
-    
+
     def create_validator_json(self, output_path: Optional[str] = None) -> bool:
-        """
-        Create validator.json configuration file
-        
-        Args:
-            output_path: Path to save validator.json (default: $HOME/.qieMainnetNode/validator.json)
-            
-        Returns:
-            True if successful
-        """
+        """Create validator.json configuration file."""
         try:
             logger.info("📄 Creating validator configuration file...")
-            
-            # Get public key if not set
+
             if self.config.pubkey is None:
                 pubkey = self.get_validator_pubkey()
                 if pubkey is None:
                     logger.error("❌ Cannot create validator config without public key")
                     return False
                 self.config.pubkey = pubkey
-            
-            # Set default output path
+
             if output_path is None:
                 output_path = os.path.join(self.config.qie_home, 'validator.json')
-            
-            # Create validator configuration
+
             validator_config = {
                 "pubkey": self.config.pubkey,
                 "amount": self.config.amount,
@@ -173,27 +139,26 @@ class QIEValidatorManager:
                 "commission-rate": self.config.commission_rate,
                 "commission-max-rate": self.config.commission_max_rate,
                 "commission-max-change-rate": self.config.commission_max_change_rate,
-                "min-self-delegation": self.config.min_self_delegation
+                "min-self-delegation": self.config.min_self_delegation,
             }
-            
-            # Save to file
-            with open(output_path, 'w') as f:
+
+            with open(output_path, 'w', encoding='utf-8') as f:
                 json.dump(validator_config, f, indent=2)
-            
+
             logger.info(f"✅ Validator configuration created: {output_path}")
             self._print_validator_config(validator_config)
-            
+
             return True
-            
+
         except Exception as e:
             logger.error(f"❌ Failed to create validator configuration: {e}")
             return False
-    
+
     def _print_validator_config(self, config: Dict[str, Any]):
         """Print validator configuration summary"""
-        print("\n" + "="*60)
+        print("\n" + "=" * 60)
         print("📋 Validator Configuration")
-        print("="*60)
+        print("=" * 60)
         print(f"Moniker:              {config['moniker']}")
         print(f"Website:              {config['website']}")
         print(f"Details:              {config['details']}")
@@ -202,58 +167,46 @@ class QIEValidatorManager:
         print(f"Max Commission:       {config['commission-max-rate']} (20%)")
         print(f"Max Change Rate:      {config['commission-max-change-rate']} (1%/day)")
         print(f"Min Self-Delegation:  {config['min-self-delegation']}")
-        print("="*60 + "\n")
-    
+        print("=" * 60 + "\n")
+
     def register_validator(self, validator_json_path: Optional[str] = None) -> bool:
-        """
-        Register validator on-chain (create-validator transaction)
-        
-        Args:
-            validator_json_path: Path to validator.json (default: $HOME/.qieMainnetNode/validator.json)
-            
-        Returns:
-            True if successful
-        """
+        """Register validator on-chain (create-validator transaction)."""
         try:
             logger.info("🚀 Registering validator on-chain...")
-            
-            # Set default path
+
             if validator_json_path is None:
                 validator_json_path = os.path.join(self.config.qie_home, 'validator.json')
-            
-            # Check if file exists
+
             if not os.path.exists(validator_json_path):
                 logger.error(f"❌ Validator config not found: {validator_json_path}")
                 logger.info("💡 Run create_validator_json() first")
                 return False
-            
-            # Check wallet balance first
+
             logger.info("💰 Checking wallet balance...")
             balance_info = self.get_wallet_balance()
             if balance_info is None:
                 logger.warning("⚠️  Could not verify wallet balance")
             else:
                 logger.info(f"   Balance: {balance_info.get('balance', 'unknown')}")
-            
-            print("\n" + "="*60)
+
+            print("\n" + "=" * 60)
             print("⚠️  IMPORTANT: Validator Registration")
-            print("="*60)
+            print("=" * 60)
             print("You are about to submit a create-validator transaction.")
             print("This will:")
             print(f"  - Stake {self.config.amount} from your wallet")
             print(f"  - Register '{self.config.moniker}' as a validator")
             print(f"  - Set commission rate to {self.config.commission_rate}")
             print("\nYou will be prompted for your wallet password.")
-            print("="*60)
-            
+            print("=" * 60)
+
             confirm = input("\n🔐 Proceed with validator registration? (yes/no): ")
             if confirm.lower() != 'yes':
                 logger.info("❌ Validator registration cancelled")
                 return False
-            
-            # Submit create-validator transaction
+
             logger.info("📡 Submitting create-validator transaction...")
-            
+
             cmd = [
                 self.config.qied_binary,
                 'tx', 'staking', 'create-validator',
@@ -265,70 +218,76 @@ class QIEValidatorManager:
                 '--gas', self.config.gas,
                 '--gas-adjustment', self.config.gas_adjustment,
                 '--gas-prices', self.config.gas_prices,
-                '-y'  # Auto-confirm (password still required)
+                '-y',
             ]
-            
+
             result = subprocess.run(
                 cmd,
                 capture_output=True,
                 text=True,
-                timeout=60
+                timeout=60,
             )
-            
+
             if result.returncode != 0:
                 logger.error(f"❌ Validator registration failed: {result.stderr}")
                 return False
-            
-            # Parse transaction result
+
             try:
                 tx_result = json.loads(result.stdout)
-                tx_hash = tx_result.get('txhash', 'unknown')
-                
+                tx_hash = tx_result.get('txhash', '')
+                broadcast_code = int(tx_result.get('code', 0) or 0)
+                if broadcast_code != 0:
+                    logger.error(
+                        "❌ Validator registration rejected at broadcast (code=%s): %s",
+                        broadcast_code,
+                        tx_result.get('raw_log', ''),
+                    )
+                    return False
+
                 logger.info("✅ Validator registration transaction submitted!")
-                logger.info(f"   Transaction Hash: {tx_hash}")
+                logger.info(f"   Transaction Hash: {tx_hash or 'unknown'}")
                 logger.info("\n⏳ Waiting for transaction to be confirmed...")
-                logger.info("   This may take a few minutes...")
-                
-                # Wait and check transaction
-                import time
+
                 time.sleep(10)
-                
+
+                if not tx_hash:
+                    logger.error("❌ Missing transaction hash from create-validator response")
+                    return False
+
                 tx_info = self.query_transaction(tx_hash)
-                if tx_info and tx_info.get('code') == 0:
-                    logger.info("✅ Validator registered successfully!")
-                    return True
-                else:
-                    logger.warning("⚠️  Transaction submitted but status unclear")
-                    logger.info("   Check validator status with: verify_validator()")
-                    return True
-                    
+                if tx_info is None:
+                    logger.error("❌ Could not confirm registration transaction %s on-chain", tx_hash)
+                    return False
+                if int(tx_info.get('code', 0) or 0) != 0:
+                    logger.error(
+                        "❌ Validator registration failed on-chain (code=%s): %s",
+                        tx_info.get('code'),
+                        tx_info.get('raw_log', ''),
+                    )
+                    return False
+
+                logger.info("✅ Validator registration transaction confirmed on-chain!")
+                return True
+
             except json.JSONDecodeError:
-                # Old format output
                 logger.info("✅ Validator registration transaction submitted!")
                 logger.info(result.stdout)
                 return True
-            
+
         except Exception as e:
             logger.error(f"❌ Failed to register validator: {e}")
             return False
-    
+
     def verify_validator(self) -> Optional[Dict[str, Any]]:
-        """
-        Verify validator is registered and get status
-        
-        Returns:
-            Validator information or None if not found
-        """
+        """Verify validator is registered and get status."""
         try:
             logger.info("🔍 Verifying validator status...")
-            
-            # Get validator operator address
+
             operator_address = self.get_validator_operator_address()
             if operator_address is None:
                 logger.error("❌ Could not get validator operator address")
                 return None
-            
-            # Query validator
+
             result = subprocess.run(
                 [
                     self.config.qied_binary,
@@ -336,28 +295,28 @@ class QIEValidatorManager:
                     operator_address,
                     '--chain-id', self.config.chain_id,
                     '--node', self.config.rpc_endpoint,
-                    '--output', 'json'
+                    '--output', 'json',
                 ],
                 capture_output=True,
                 text=True,
-                timeout=30
+                timeout=30,
             )
-            
+
             if result.returncode != 0:
                 logger.error(f"❌ Validator not found: {result.stderr}")
                 return None
-            
+
             validator_info = json.loads(result.stdout)
-            
+
             logger.info("✅ Validator found!")
             self._print_validator_status(validator_info)
-            
+
             return validator_info
-            
+
         except Exception as e:
             logger.error(f"❌ Failed to verify validator: {e}")
             return None
-    
+
     def _print_validator_status(self, validator_info: Dict[str, Any]):
         """Print validator status information"""
         operator_address = validator_info.get('operator_address', 'unknown')
@@ -367,10 +326,10 @@ class QIEValidatorManager:
         tokens = validator_info.get('tokens', '0')
         delegator_shares = validator_info.get('delegator_shares', '0')
         commission_rate = validator_info.get('commission', {}).get('commission_rates', {}).get('rate', '0')
-        
-        print("\n" + "="*60)
+
+        print("\n" + "=" * 60)
         print("✅ Validator Status")
-        print("="*60)
+        print("=" * 60)
         print(f"Operator Address:  {operator_address}")
         print(f"Moniker:           {moniker}")
         print(f"Status:            {status}")
@@ -378,69 +337,57 @@ class QIEValidatorManager:
         print(f"Tokens:            {tokens}")
         print(f"Delegator Shares:  {delegator_shares}")
         print(f"Commission Rate:   {commission_rate}")
-        print("="*60 + "\n")
-    
+        print("=" * 60 + "\n")
+
     def list_all_validators(self) -> List[Dict[str, Any]]:
-        """
-        List all validators in the network
-        
-        Returns:
-            List of validator information
-        """
+        """List all validators in the network."""
         try:
             logger.info("📋 Fetching all validators...")
-            
+
             result = subprocess.run(
                 [
                     self.config.qied_binary,
                     'query', 'staking', 'validators',
                     '--chain-id', self.config.chain_id,
                     '--node', self.config.rpc_endpoint,
-                    '--output', 'json'
+                    '--output', 'json',
                 ],
                 capture_output=True,
                 text=True,
-                timeout=30
+                timeout=30,
             )
-            
+
             if result.returncode != 0:
                 logger.error(f"❌ Failed to fetch validators: {result.stderr}")
                 return []
-            
+
             data = json.loads(result.stdout)
             validators = data.get('validators', [])
-            
+
             logger.info(f"✅ Found {len(validators)} validators")
-            
-            # Print summary
-            print("\n" + "="*60)
+
+            print("\n" + "=" * 60)
             print(f"📋 Network Validators ({len(validators)} total)")
-            print("="*60)
-            for i, val in enumerate(validators[:10], 1):  # Show first 10
+            print("=" * 60)
+            for i, val in enumerate(validators[:10], 1):
                 moniker = val.get('description', {}).get('moniker', 'unknown')
                 status = val.get('status', 'unknown')
                 jailed = val.get('jailed', False)
                 print(f"{i}. {moniker} - Status: {status} - Jailed: {jailed}")
-            
+
             if len(validators) > 10:
                 print(f"... and {len(validators) - 10} more")
-            print("="*60 + "\n")
-            
+            print("=" * 60 + "\n")
+
             return validators
-            
+
         except Exception as e:
             logger.error(f"❌ Failed to list validators: {e}")
             return []
-    
+
     def get_validator_operator_address(self) -> Optional[str]:
-        """
-        Get validator operator address from wallet
-        
-        Returns:
-            Operator address or None
-        """
+        """Get validator operator address from wallet."""
         try:
-            # Get wallet address
             result = subprocess.run(
                 [
                     self.config.qied_binary,
@@ -448,77 +395,66 @@ class QIEValidatorManager:
                     self.config.wallet_name,
                     '--bech32', 'val',
                     '--home', self.config.qie_home,
-                    '--output', 'json'
+                    '--output', 'json',
                 ],
                 capture_output=True,
                 text=True,
-                timeout=10
+                timeout=10,
             )
-            
+
             if result.returncode != 0:
-                # Try without --bech32 flag (older versions)
                 result = subprocess.run(
                     [
                         self.config.qied_binary,
                         'keys', 'show',
                         self.config.wallet_name,
                         '--home', self.config.qie_home,
-                        '--output', 'json'
+                        '--output', 'json',
                     ],
                     capture_output=True,
                     text=True,
-                    timeout=10
+                    timeout=10,
                 )
-                
+
                 if result.returncode != 0:
                     logger.error(f"❌ Failed to get validator address: {result.stderr}")
                     return None
-            
+
             data = json.loads(result.stdout)
-            
-            # Try different field names
-            operator_address = (
-                data.get('address') or 
-                data.get('operator_address') or
-                data.get('validator_address')
+
+            return (
+                data.get('address')
+                or data.get('operator_address')
+                or data.get('validator_address')
             )
-            
-            return operator_address
-            
+
         except Exception as e:
             logger.error(f"❌ Failed to get validator operator address: {e}")
             return None
-    
+
     def get_wallet_balance(self) -> Optional[Dict[str, Any]]:
-        """
-        Get wallet balance
-        
-        Returns:
-            Balance information or None
-        """
+        """Get wallet balance."""
         try:
-            # Get wallet address
             result = subprocess.run(
                 [
                     self.config.qied_binary,
                     'keys', 'show',
                     self.config.wallet_name,
                     '--home', self.config.qie_home,
-                    '--output', 'json'
+                    '--output', 'json',
                 ],
                 capture_output=True,
                 text=True,
-                timeout=10
+                timeout=10,
             )
-            
+
             if result.returncode != 0:
                 logger.error(f"❌ Failed to get wallet address: {result.stderr}")
                 return None
-            
+
             wallet_data = json.loads(result.stdout)
             wallet_address = wallet_data.get('address')
-            
-            # Query balance
+
             result = subprocess.run(
                 [
                     self.config.qied_binary,
@@ -526,51 +462,41 @@ class QIEValidatorManager:
                     wallet_address,
                     '--chain-id', self.config.chain_id,
                     '--node', self.config.rpc_endpoint,
-                    '--output', 'json'
+                    '--output', 'json',
                 ],
                 capture_output=True,
                 text=True,
-                timeout=30
+                timeout=30,
             )
-            
+
             if result.returncode != 0:
                 logger.error(f"❌ Failed to query balance: {result.stderr}")
                 return None
-            
+
             balance_data = json.loads(result.stdout)
             balances = balance_data.get('balances', [])
-            
-            # Find aqie balance
+
             aqie_balance = 0
             for balance in balances:
                 if balance.get('denom') == 'aqie':
                     aqie_balance = int(balance.get('amount', 0))
                     break
-            
-            # Convert to QIE (1 QIE = 10^18 aqie)
+
             qie_balance = aqie_balance / (10**18)
-            
+
             return {
                 'address': wallet_address,
                 'balance': f"{qie_balance:.6f} QIE",
                 'balance_aqie': aqie_balance,
-                'balances': balances
+                'balances': balances,
             }
-            
+
         except Exception as e:
             logger.error(f"❌ Failed to get wallet balance: {e}")
             return None
-    
+
     def query_transaction(self, tx_hash: str) -> Optional[Dict[str, Any]]:
-        """
-        Query transaction by hash
-        
-        Args:
-            tx_hash: Transaction hash
-            
-        Returns:
-            Transaction information or None
-        """
+        """Query transaction by hash."""
         try:
             result = subprocess.run(
                 [
@@ -579,108 +505,98 @@ class QIEValidatorManager:
                     tx_hash,
                     '--chain-id', self.config.chain_id,
                     '--node', self.config.rpc_endpoint,
-                    '--output', 'json'
+                    '--output', 'json',
                 ],
                 capture_output=True,
                 text=True,
-                timeout=30
+                timeout=30,
             )
-            
+
             if result.returncode != 0:
                 return None
-            
+
             return json.loads(result.stdout)
-            
+
         except Exception as e:
             logger.error(f"❌ Failed to query transaction: {e}")
             return None
-    
+
     def check_validator_on_explorer(self):
         """Print validator explorer link"""
-        print("\n" + "="*60)
+        print("\n" + "=" * 60)
         print("🌐 Check Validator on Explorer")
-        print("="*60)
+        print("=" * 60)
         print("Visit the QIE explorer to see all validators:")
         print("   https://mainnet.qie.digital/validators")
         print(f"\nSearch for your validator: {self.config.moniker}")
-        print("="*60 + "\n")
-    
+        print("=" * 60 + "\n")
+
     def print_validator_instructions(self):
         """Print validator registration instructions"""
-        print("\n" + "="*60)
+        print("\n" + "=" * 60)
         print("📚 Validator Registration Guide")
-        print("="*60)
+        print("=" * 60)
         print("\n🔗 Documentation:")
         print("   - Register: https://docs.qie.digital/how-to-become-a-validator-on-qie-v3/8.-register-your-validator")
         print("   - Verify:   https://docs.qie.digital/how-to-become-a-validator-on-qie-v3/9.-verify-your-validator")
         print("\n📋 Registration Steps:")
-        print("   1. Get validator public key:")
-        print("      validator_manager.get_validator_pubkey()")
-        print("\n   2. Create validator configuration:")
-        print("      validator_manager.create_validator_json()")
-        print("\n   3. Register validator on-chain:")
-        print("      validator_manager.register_validator()")
-        print("\n   4. Verify validator status:")
-        print("      validator_manager.verify_validator()")
-        print("\n   5. Check on explorer:")
-        print("      https://mainnet.qie.digital/validators")
-        print("="*60 + "\n")
-    
-    def run_full_registration(self) -> bool:
+        print("   1. Get validator public key:     validator_manager.get_validator_pubkey()")
+        print("   2. Create validator config:      validator_manager.create_validator_json()")
+        print("   3. Register validator on-chain:  validator_manager.register_validator()")
+        print("   4. Verify validator status:      validator_manager.verify_validator()")
+        print("   5. Check on explorer:            https://mainnet.qie.digital/validators")
+        print("=" * 60 + "\n")
+
+    def run_full_registration(self, require_verification: bool = True) -> bool:
         """
-        Run complete validator registration process
-        
-        Returns:
-            True if successful
+        Run complete validator registration process.
+
+        Returns True only when registration succeeds AND on-chain verification
+        confirms the validator exists (unless require_verification=False).
         """
-        print("\n" + "="*60)
+        print("\n" + "=" * 60)
         print("🚀 QIE Validator Registration Process")
-        print("="*60 + "\n")
-        
-        # Step 1: Get public key
+        print("=" * 60 + "\n")
+
         print("🔑 Step 1/4: Getting validator public key...")
         pubkey = self.get_validator_pubkey()
         if pubkey is None:
             logger.error("❌ Registration aborted: Could not get public key")
             return False
-        
-        # Step 2: Create validator.json
+
         print("\n📄 Step 2/4: Creating validator configuration...")
         if not self.create_validator_json():
             logger.error("❌ Registration aborted: Could not create validator config")
             return False
-        
-        # Step 3: Register validator
+
         print("\n🚀 Step 3/4: Registering validator on-chain...")
         if not self.register_validator():
             logger.error("❌ Registration failed")
             return False
-        
-        # Step 4: Verify validator
+
         print("\n✅ Step 4/4: Verifying validator status...")
-        import time
-        time.sleep(5)  # Wait for blockchain to process
-        
+        time.sleep(5)
+
         validator_info = self.verify_validator()
         if validator_info is None:
-            logger.warning("⚠️  Could not verify validator immediately")
-            logger.info("   Try again in a few minutes with: verify_validator()")
-        
-        # Print next steps
+            logger.error("❌ Validator registration could not be verified on-chain")
+            if require_verification:
+                return False
+
         self.check_validator_on_explorer()
-        
-        logger.info("🎉 Validator registration process completed!")
+
+        logger.info("🎉 Validator registration process completed and verified!")
         return True
 
 
 def main():
     """Main entry point for CLI usage"""
     import argparse
-    
+
     parser = argparse.ArgumentParser(
         description='QIE Validator Registration and Management'
     )
-    
+
     parser.add_argument(
         'command',
         choices=[
@@ -689,15 +605,14 @@ def main():
         ],
         help='Command to execute'
     )
-    
+
     parser.add_argument('--moniker', help='Validator moniker')
     parser.add_argument('--home', help='QIE home directory')
     parser.add_argument('--wallet', help='Wallet name (default: validator)')
     parser.add_argument('--amount', help='Staking amount in aqie')
-    
+
     args = parser.parse_args()
-    
-    # Create config
+
     config = ValidatorConfig()
     if args.moniker:
         config.moniker = args.moniker
@@ -707,55 +622,42 @@ def main():
         config.wallet_name = args.wallet
     if args.amount:
         config.amount = args.amount
-    
-    # Create manager
+
     manager = QIEValidatorManager(config)
-    
-    # Execute command
+
     if args.command == 'pubkey':
         pubkey = manager.get_validator_pubkey()
         if pubkey:
             print(json.dumps(pubkey, indent=2))
             sys.exit(0)
         sys.exit(1)
-    
     elif args.command == 'create-config':
-        success = manager.create_validator_json()
-        sys.exit(0 if success else 1)
-    
+        sys.exit(0 if manager.create_validator_json() else 1)
     elif args.command == 'register':
-        success = manager.register_validator()
-        sys.exit(0 if success else 1)
-    
+        sys.exit(0 if manager.register_validator() else 1)
     elif args.command == 'verify':
         validator_info = manager.verify_validator()
         if validator_info:
             print(json.dumps(validator_info, indent=2))
             sys.exit(0)
         sys.exit(1)
-    
     elif args.command == 'list':
-        validators = manager.list_all_validators()
+        manager.list_all_validators()
         sys.exit(0)
-    
     elif args.command == 'balance':
         balance_info = manager.get_wallet_balance()
         if balance_info:
             print(json.dumps(balance_info, indent=2))
             sys.exit(0)
         sys.exit(1)
-    
     elif args.command == 'explorer':
         manager.check_validator_on_explorer()
         sys.exit(0)
-    
     elif args.command == 'instructions':
         manager.print_validator_instructions()
         sys.exit(0)
-    
     elif args.command == 'full':
-        success = manager.run_full_registration()
-        sys.exit(0 if success else 1)
+        sys.exit(0 if manager.run_full_registration() else 1)
 
 
 if __name__ == '__main__':

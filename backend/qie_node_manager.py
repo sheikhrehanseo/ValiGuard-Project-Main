@@ -6,20 +6,20 @@ and the QIE Mainnet Explorer REST API v2.
 Reference: https://docs.qie.digital/how-to-become-a-validator-on-qie-v3
 """
 
-import os
 import json
 import logging
+import os
+import signal
 import subprocess
 import time
-import signal
-from urllib.parse import urlparse
-from typing import Dict, Optional, Any, List
 from pathlib import Path
+from typing import Any, Dict, List, Optional, Set
+from urllib.parse import urlparse
+
 import requests
+from dotenv import load_dotenv
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
-
-from dotenv import load_dotenv
 
 # Load environment variables
 load_dotenv()
@@ -42,9 +42,19 @@ QIE_VALIDATOR_DIRECTORY_URL = os.getenv(
 )
 
 
+def get_configured_bridge_contracts() -> Set[str]:
+    """Return normalized lowercase bridge contract addresses from VALIGUARD_BRIDGE_CONTRACTS."""
+    raw = os.getenv("VALIGUARD_BRIDGE_CONTRACTS", "")
+    return {
+        item.strip().lower()
+        for item in raw.split(",")
+        if item.strip()
+    }
+
+
 class QIENodeManager:
     """Manager for QIE node operations, Tendermint RPC, and Standard EVM JSON-RPC interactions."""
-    
+
     def __init__(
         self,
         rpc_url: Optional[str] = None,
@@ -64,18 +74,23 @@ class QIENodeManager:
         self.qie_home = qie_home or os.getenv("QIE_HOME", os.path.expanduser("~/.qieMainnetNode"))
         self.qied_binary = qied_binary
         self.explorer_api_url = QIE_EXPLORER_API_BASE.rstrip("/")
-        
+
         self.node_process: Optional[subprocess.Popen] = None
         self.is_running = False
         self._validator_set_cache: Dict[str, Any] = {"result": None, "fetched_at": 0.0}
-        
+        self.last_evm_mempool_status: Dict[str, Any] = {
+            "available": None,
+            "source": "unknown",
+            "count": 0,
+        }
+
         self.session = self._create_session()
-        
+
         logger.info(
             f"QIE Node Manager initialized: rpc_url={self.rpc_url}, "
             f"evm_rpc_url={self.evm_rpc_url}, chain_id={self.chain_id}, moniker={self.moniker}"
         )
-    
+
     def _create_session(self) -> requests.Session:
         """Create a requests session with retries and verified TLS."""
         session = requests.Session()
@@ -84,7 +99,7 @@ class QIENodeManager:
             total=2,
             status_forcelist=[429, 500, 502, 503, 504],
             allowed_methods=["GET", "POST"],
-            backoff_factor=0.5
+            backoff_factor=0.5,
         )
         adapter = HTTPAdapter(max_retries=retry_strategy)
         session.mount("http://", adapter)
@@ -92,12 +107,7 @@ class QIENodeManager:
         return session
 
     def uses_tendermint_rpc(self) -> bool:
-        """Identify the configured RPC protocol, independently of its port.
-
-        QIE_RPC_URL is the Tendermint connection. Keep auto compatibility with
-        older configurations that put a numbered QIE EVM gateway in that slot.
-        HTTPS Tendermint proxies (including Cosmos Directory) use port 443.
-        """
+        """Identify the configured RPC protocol, independently of its port."""
         if self.rpc_protocol != "auto":
             return self.rpc_protocol == "tendermint"
         hostname = urlparse(self.rpc_url).hostname or ""
@@ -112,7 +122,7 @@ class QIENodeManager:
         """Return True when configured against a live QIE public gateway (*.qie.digital)."""
         hosts = [urlparse(url).hostname or "" for url in (self.rpc_url, self.evm_rpc_url)]
         return any(host == "qie.digital" or host.endswith(".qie.digital") for host in hosts)
-    
+
     def _rpc_call(self, method: str, params: Optional[Dict] = None, timeout: int = 10) -> Dict[str, Any]:
         """Make a JSON-RPC call to the Tendermint RPC endpoint."""
         try:
@@ -120,24 +130,24 @@ class QIENodeManager:
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": method,
-                "params": params or {}
+                "params": params or {},
             }
-            
+
             try:
                 response = self.session.post(
                     self.rpc_url,
                     json=payload,
-                    timeout=timeout
+                    timeout=timeout,
                 )
                 response.raise_for_status()
-                
+
                 data = response.json()
                 if "error" in data and data["error"]:
                     logger.debug(f"RPC error for {method}: {data['error']}")
                     return {}
 
                 return data.get("result", {})
-                
+
             except Exception as inner_e:
                 logger.debug(f"RPC Connection failed for {method} (running in offline mode): {inner_e}")
                 return {}
@@ -266,13 +276,17 @@ class QIENodeManager:
         self, limit: int = 30, timeout: int = 4
     ) -> List[Dict[str, Any]]:
         """
-        Fetch real pending transactions, token bridge transfers (/token-transfers),
-        and native/contract transactions (/transactions) from the QIE Mainnet Explorer API v2.
+        Fetch real pending transactions, token transfers (/token-transfers),
+        and native/contract transactions (/transactions) from QIE Explorer API v2.
+
+        Preserves multiple token transfers sharing the same transaction hash by
+        assigning deterministic secondary record keys (`<tx_hash>#log<idx>` or
+        `<tx_hash>#tt<n>`) while keeping the primary transfer on `<tx_hash>`.
         """
         tx_items: List[Dict[str, Any]] = []
         token_transfer_items: List[Dict[str, Any]] = []
+        configured_bridges = get_configured_bridge_contracts()
 
-        # 1. Fetch pending mempool + recent main-page/validated transactions
         for path in (
             "/transactions?filter=pending",
             "/main-page/transactions",
@@ -291,7 +305,6 @@ class QIENodeManager:
             except Exception as exc:
                 logger.debug(f"QIE explorer transactions fetch failed ({url}): {exc}")
 
-        # 2. Fetch real non-zero token & bridge transfers (/api/v2/token-transfers)
         try:
             tt_resp = requests.get(
                 f"{self.explorer_api_url}/token-transfers", timeout=timeout
@@ -305,17 +318,32 @@ class QIENodeManager:
         except Exception as exc:
             logger.debug(f"QIE explorer token-transfers fetch failed: {exc}")
 
-        seen_hashes: set[str] = set()
+        seen_base_hashes: Set[str] = set()
+        seen_record_hashes: Set[str] = set()
+        tt_hash_counts: Dict[str, int] = {}
         normalized_list: List[Dict[str, Any]] = []
 
-        # Process token transfers first so non-zero bridged/QIE-20 transfers are always represented
+        # Process token transfers first, preserving multiple movements per tx_hash
         for tt in token_transfer_items[: max(limit // 2, 10)]:
             if not isinstance(tt, dict):
                 continue
-            tx_hash = tt.get("tx_hash") or tt.get("transaction_hash")
-            if not tx_hash or tx_hash in seen_hashes:
+            base_hash = tt.get("tx_hash") or tt.get("transaction_hash")
+            if not base_hash:
                 continue
-            seen_hashes.add(tx_hash)
+
+            occurrence = tt_hash_counts.get(base_hash, 0)
+            tt_hash_counts[base_hash] = occurrence + 1
+            if occurrence == 0:
+                record_hash = base_hash
+            else:
+                log_idx = tt.get("log_index")
+                suffix = f"log{log_idx}" if log_idx is not None else f"tt{occurrence}"
+                record_hash = f"{base_hash}#{suffix}"
+
+            if record_hash in seen_record_hashes:
+                continue
+            seen_record_hashes.add(record_hash)
+            seen_base_hashes.add(base_hash)
 
             from_obj = tt.get("from") if isinstance(tt.get("from"), dict) else {}
             to_obj = tt.get("to") if isinstance(tt.get("to"), dict) else {}
@@ -345,26 +373,35 @@ class QIENodeManager:
             token_symbol = (token_obj.get("symbol") or "").strip()
             token_name = (token_obj.get("name") or "").strip()
             token_addr = (token_obj.get("address") or token_obj.get("address_hash") or receiver).strip()
+            token_addr_lower = token_addr.lower()
+            is_verified_bridge = (
+                token_addr_lower in configured_bridges
+                or sender.lower() in configured_bridges
+                or receiver.lower() in configured_bridges
+            )
 
-            if token_symbol and token_name and token_symbol.lower() not in token_name.lower():
+            if is_verified_bridge:
+                route_name = f"{token_symbol or token_name or 'QIE'} Bridge"
+            elif token_symbol and token_name and token_symbol.lower() not in token_name.lower():
                 route_name = f"{token_name} ({token_symbol})"
             elif token_name:
                 route_name = token_name
             elif token_symbol:
-                route_name = f"{token_symbol} Token Bridge"
+                route_name = f"{token_symbol} Token Transfer"
             else:
                 route_name = f"Token Contract ({token_addr[:8]}...)"
 
             normalized_list.append({
-                "hash": tx_hash,
+                "hash": record_hash,
+                "parent_tx_hash": base_hash,
                 "sender": sender,
                 "receiver": receiver,
                 "value": value_amount,
                 "asset_symbol": token_symbol or None,
-                "asset_address": token_addr.lower(),
+                "asset_address": token_addr_lower,
                 "source_chain": route_name[:50],
                 "destination_chain": "QIE",
-                "bridge_address": token_addr.lower(),
+                "bridge_address": token_addr_lower if is_verified_bridge else None,
                 "bridge_chain_name": route_name[:50],
                 "height": tt.get("block_number") or 1,
                 "status": "confirmed",
@@ -372,14 +409,18 @@ class QIENodeManager:
                 "_source": "block",
             })
 
+            if len(normalized_list) >= limit:
+                return normalized_list
+
         # Process general transactions (pending mempool, native QIE transfers, and verified contracts)
         for item in tx_items:
             if not isinstance(item, dict):
                 continue
             tx_hash = item.get("hash")
-            if not tx_hash or tx_hash in seen_hashes:
+            if not tx_hash or tx_hash in seen_base_hashes or tx_hash in seen_record_hashes:
                 continue
-            seen_hashes.add(tx_hash)
+            seen_base_hashes.add(tx_hash)
+            seen_record_hashes.add(tx_hash)
 
             from_obj = item.get("from") if isinstance(item.get("from"), dict) else {}
             to_obj = item.get("to") if isinstance(item.get("to"), dict) else {}
@@ -396,7 +437,6 @@ class QIENodeManager:
 
             asset_symbol = "QIE"
             asset_address = None
-            # Check embedded token_transfers or ERC-20 input data if native value is 0
             if value_qie <= 0:
                 embedded_tts = item.get("token_transfers") or []
                 if isinstance(embedded_tts, list) and embedded_tts:
@@ -413,7 +453,6 @@ class QIENodeManager:
                         except (ValueError, TypeError):
                             pass
 
-            # Dynamically determine route & bridge contract from real on-chain recipient metadata
             is_contract = bool(
                 to_obj.get("is_contract")
                 or to_obj.get("is_verified")
@@ -426,10 +465,17 @@ class QIENodeManager:
                 else to_obj.get("name")
             )
             method_name = item.get("method")
+            is_verified_bridge = (
+                receiver.lower() in configured_bridges
+                or sender.lower() in configured_bridges
+            )
 
-            if to_name:
-                route_chain = str(to_name).strip()[:50]
+            if is_verified_bridge:
+                route_chain = str(to_name or "QIE Bridge Contract").strip()[:50]
                 bridge_addr = receiver.lower()
+            elif to_name:
+                route_chain = str(to_name).strip()[:50]
+                bridge_addr = None
             elif is_contract and receiver:
                 short_addr = f"{receiver[:8]}...{receiver[-4:]}"
                 route_chain = (
@@ -437,10 +483,10 @@ class QIENodeManager:
                     if method_name
                     else f"Smart Contract ({short_addr})"
                 )
-                bridge_addr = receiver.lower()
+                bridge_addr = None
             else:
                 route_chain = "QIE Native Transfer"
-                bridge_addr = "bridge:qie:native-transfer"
+                bridge_addr = None
 
             status_raw = str(item.get("status") or "").lower()
             result_raw = str(item.get("result") or "").lower()
@@ -556,7 +602,6 @@ class QIENodeManager:
                         except (ValueError, TypeError):
                             uptime = None
 
-
                 validators_out.append({
                     "address": addr,
                     "name": moniker,
@@ -578,8 +623,12 @@ class QIENodeManager:
 
         return validators_out
 
-    def get_evm_pending_transactions(self, timeout: int = 3) -> List[Dict[str, Any]]:
-        """Fetch pending mempool transactions via standard EVM JSON-RPC."""
+    def get_evm_pending_transactions_status(self, timeout: int = 3) -> Dict[str, Any]:
+        """
+        Fetch pending mempool transactions via EVM JSON-RPC while explicitly
+        distinguishing an empty mempool (`available=True, transactions=[]`)
+        from an unavailable provider (`available=False, transactions=[]`).
+        """
         pending_block = self.evm_rpc_call(
             "eth_getBlockByNumber", ["pending", True], timeout=timeout
         )
@@ -587,7 +636,18 @@ class QIENodeManager:
             txs = pending_block.get("transactions") or []
             dict_txs = [tx for tx in txs if isinstance(tx, dict)]
             if dict_txs:
-                return dict_txs
+                status = {
+                    "available": True,
+                    "source": "pending_block",
+                    "transactions": dict_txs,
+                    "count": len(dict_txs),
+                }
+                self.last_evm_mempool_status = {
+                    "available": True,
+                    "source": "pending_block",
+                    "count": len(dict_txs),
+                }
+                return status
 
         txpool = self.evm_rpc_call("txpool_content", [], timeout=timeout)
         if isinstance(txpool, dict):
@@ -599,9 +659,48 @@ class QIENodeManager:
                         for tx in nonce_map.values():
                             if isinstance(tx, dict):
                                 flattened.append(tx)
-            return flattened
+            status = {
+                "available": True,
+                "source": "txpool",
+                "transactions": flattened,
+                "count": len(flattened),
+            }
+            self.last_evm_mempool_status = {
+                "available": True,
+                "source": "txpool",
+                "count": len(flattened),
+            }
+            return status
 
-        return []
+        if isinstance(pending_block, dict):
+            status = {
+                "available": True,
+                "source": "pending_block",
+                "transactions": [],
+                "count": 0,
+            }
+            self.last_evm_mempool_status = {
+                "available": True,
+                "source": "pending_block",
+                "count": 0,
+            }
+            return status
+
+        self.last_evm_mempool_status = {
+            "available": False,
+            "source": "unavailable",
+            "count": 0,
+        }
+        return {
+            "available": False,
+            "source": "unavailable",
+            "transactions": [],
+            "count": 0,
+        }
+
+    def get_evm_pending_transactions(self, timeout: int = 3) -> List[Dict[str, Any]]:
+        """Fetch pending mempool transactions via standard EVM JSON-RPC."""
+        return self.get_evm_pending_transactions_status(timeout=timeout)["transactions"]
 
     def get_evm_transaction(self, tx_hash: str, timeout: int = 3) -> Dict[str, Any]:
         """Fetch a single transaction by hash via EVM eth_getTransactionByHash."""
@@ -623,6 +722,8 @@ class QIENodeManager:
                 return {
                     "success": True,
                     "balance": str(wei_val),
+                    "balance_wei": wei_val,
+                    "balance_qie": wei_val / 1e18,
                     "denom": "aqie",
                     "message": "Balance retrieved successfully via EVM RPC",
                 }
@@ -631,6 +732,8 @@ class QIENodeManager:
         return {
             "success": False,
             "balance": "0",
+            "balance_wei": 0,
+            "balance_qie": 0.0,
             "denom": "aqie",
             "message": "Address not found or EVM RPC unavailable",
         }
@@ -653,7 +756,7 @@ class QIENodeManager:
             "code": -1,
             "message": "EVM broadcast failed; no valid response from RPC",
         }
-    
+
     def start_qie_node(self) -> Dict[str, Any]:
         """Start a local QIE node with configured settings."""
         if self.is_running:
@@ -661,36 +764,36 @@ class QIENodeManager:
             return {
                 "success": False,
                 "message": "Node is already running",
-                "pid": self.node_process.pid if self.node_process else None
+                "pid": self.node_process.pid if self.node_process else None,
             }
-        
+
         try:
             logger.info(f"Starting QIE node (moniker: {self.moniker}, home: {self.qie_home})")
             qie_path = Path(self.qie_home)
             qie_path.mkdir(parents=True, exist_ok=True)
-            
+
             self.node_process = subprocess.Popen(
                 [self.qied_binary, "start", "--home", self.qie_home],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True
+                text=True,
             )
-            
+
             self.is_running = True
             logger.info(f"Node started with PID {self.node_process.pid}")
             time.sleep(2)
-            
+
             return {
                 "success": True,
                 "message": "Node started successfully",
-                "pid": self.node_process.pid
+                "pid": self.node_process.pid,
             }
         except FileNotFoundError:
             logger.error(f"qied binary not found: {self.qied_binary}")
             return {
                 "success": False,
                 "message": f"qied binary not found at {self.qied_binary}",
-                "pid": None
+                "pid": None,
             }
         except Exception as e:
             logger.error(f"Failed to start node: {e}")
@@ -698,22 +801,22 @@ class QIENodeManager:
             return {
                 "success": False,
                 "message": f"Failed to start node: {str(e)}",
-                "pid": None
+                "pid": None,
             }
-    
+
     def stop_qie_node(self, timeout: int = 10) -> Dict[str, Any]:
         """Gracefully stop the running QIE node."""
         if not self.is_running or self.node_process is None:
             logger.warning("No running node to stop")
             return {
                 "success": False,
-                "message": "No running node process"
+                "message": "No running node process",
             }
-        
+
         try:
             logger.info("Stopping QIE node gracefully")
             self.node_process.send_signal(signal.SIGTERM)
-            
+
             try:
                 self.node_process.wait(timeout=timeout)
                 logger.info("Node stopped gracefully")
@@ -722,24 +825,24 @@ class QIENodeManager:
                 self.node_process.kill()
                 self.node_process.wait()
                 logger.info("Node forcefully terminated")
-            
+
             self.is_running = False
             return {
                 "success": True,
-                "message": "Node stopped successfully"
+                "message": "Node stopped successfully",
             }
         except Exception as e:
             logger.error(f"Error stopping node: {e}")
             return {
                 "success": False,
-                "message": f"Error stopping node: {str(e)}"
+                "message": f"Error stopping node: {str(e)}",
             }
-    
+
     def check_node_health(self) -> Dict[str, Any]:
         """Check the health of the QIE node by querying status."""
         try:
             status = self._rpc_call("status")
-            
+
             if not status:
                 evm_height = self.get_evm_block_number(timeout=3)
                 if evm_height is not None and evm_height > 0:
@@ -748,36 +851,36 @@ class QIENodeManager:
                         "message": "Node is healthy (via EVM RPC)",
                         "height": evm_height,
                         "sync_info": {"latest_block_height": str(evm_height), "catching_up": False},
-                        "validator_info": {}
+                        "validator_info": {},
                     }
                 return {
                     "healthy": False,
                     "message": "Node is not responding to RPC calls",
                     "height": 0,
                     "sync_info": {},
-                    "validator_info": {}
+                    "validator_info": {},
                 }
-            
+
             sync_info = status.get("sync_info", {})
             validator_info = status.get("validator_info", {})
-            
+
             height = int(sync_info.get("latest_block_height", 0))
             catching_up = sync_info.get("catching_up", False)
-            
+
             healthy = not catching_up and height > 0
-            
+
             message = "Node is healthy" if healthy else "Node is syncing or not responding"
             if catching_up:
                 message = f"Node is syncing (height: {height})"
-            
+
             logger.info(f"Node health check: {message}")
-            
+
             return {
                 "healthy": healthy,
                 "message": message,
                 "height": height,
                 "sync_info": sync_info,
-                "validator_info": validator_info
+                "validator_info": validator_info,
             }
         except Exception as e:
             logger.error(f"Error checking node health: {e}")
@@ -786,34 +889,34 @@ class QIENodeManager:
                 "message": f"Error checking health: {str(e)}",
                 "height": 0,
                 "sync_info": {},
-                "validator_info": {}
+                "validator_info": {},
             }
-    
+
     def get_node_status(self) -> Dict[str, Any]:
         """Get detailed node status from the RPC endpoint."""
         try:
             status = self._rpc_call("status")
-            
+
             if not status:
                 return {
                     "online": False,
                     "message": "Node is not responding",
-                    "data": {}
+                    "data": {},
                 }
-            
+
             return {
                 "online": True,
                 "message": "Node status retrieved successfully",
-                "data": status
+                "data": status,
             }
         except Exception as e:
             logger.error(f"Error getting node status: {e}")
             return {
                 "online": False,
                 "message": f"Error: {str(e)}",
-                "data": {}
+                "data": {},
             }
-    
+
     def get_validator_info(self, validator_address: str) -> Dict[str, Any]:
         """Get information about a specific validator via Tendermint ABCI or Cosmos REST fallback."""
         try:
@@ -823,7 +926,7 @@ class QIENodeManager:
                     {
                         "path": f"/custom/staking/validator/{validator_address}",
                         "data": "",
-                        "prove": False
+                        "prove": False,
                     },
                     timeout=3,
                 )
@@ -833,10 +936,9 @@ class QIENodeManager:
                         return {
                             "found": True,
                             "message": "Validator found",
-                            "data": query_result
+                            "data": query_result,
                         }
 
-            # Fallback to QIE Cosmos SDK staking REST endpoint (QIE V3 / public gateway)
             rest_url = f"{QIE_COSMOS_REST_URL.rstrip('/')}/cosmos/staking/v1beta1/validators/{validator_address}"
             try:
                 resp = requests.get(rest_url, timeout=3)
@@ -855,14 +957,14 @@ class QIENodeManager:
             return {
                 "found": False,
                 "message": "Validator not found",
-                "data": {}
+                "data": {},
             }
         except Exception as e:
             logger.error(f"Error getting validator info: {e}")
             return {
                 "found": False,
                 "message": f"Error: {str(e)}",
-                "data": {}
+                "data": {},
             }
 
     def get_validator_set(
@@ -912,7 +1014,8 @@ class QIENodeManager:
             for page in range(1, max_pages + 1):
                 response = requests.get(
                     f"{base_url}/validators",
-                    params={"page": page, "per_page": per_page}, timeout=3,
+                    params={"page": page, "per_page": per_page},
+                    timeout=3,
                 )
                 response.raise_for_status()
                 payload = response.json()
@@ -950,7 +1053,7 @@ class QIENodeManager:
                 "total": 0,
                 "message": f"Validator set unavailable: {e}",
             }
-    
+
     def query_balance(self, address: str) -> Dict[str, Any]:
         """Query account balance from the blockchain (supports Cosmos qie1... and EVM 0x... addresses)."""
         try:
@@ -963,7 +1066,7 @@ class QIENodeManager:
                     {
                         "path": f"/custom/bank/balances/{address}",
                         "data": "",
-                        "prove": False
+                        "prove": False,
                     },
                     timeout=3,
                 )
@@ -976,10 +1079,9 @@ class QIENodeManager:
                             "success": True,
                             "balance": value,
                             "denom": "aqie",
-                            "message": "Balance retrieved successfully"
+                            "message": "Balance retrieved successfully",
                         }
 
-            # Fallback to Cosmos SDK REST bank balance endpoint
             rest_url = f"{QIE_COSMOS_REST_URL.rstrip('/')}/cosmos/bank/v1beta1/balances/{address}"
             try:
                 resp = requests.get(rest_url, timeout=3)
@@ -1008,7 +1110,7 @@ class QIENodeManager:
                 "success": False,
                 "balance": "0",
                 "denom": "aqie",
-                "message": "Address not found or no balance"
+                "message": "Address not found or no balance",
             }
         except Exception as e:
             logger.error(f"Error querying balance: {e}")
@@ -1016,9 +1118,9 @@ class QIENodeManager:
                 "success": False,
                 "balance": "0",
                 "denom": "aqie",
-                "message": f"Error: {str(e)}"
+                "message": f"Error: {str(e)}",
             }
-    
+
     def broadcast_transaction(self, tx_dict: Dict[str, Any]) -> Dict[str, Any]:
         """Broadcast a signed transaction to the QIE network (Tendermint RPC or EVM raw hex)."""
         try:
@@ -1031,33 +1133,33 @@ class QIENodeManager:
                 tx_string = json.dumps(tx_dict)
             else:
                 tx_string = str(tx_dict)
-            
+
             broadcast_result = self._rpc_call(
                 "broadcast_tx_sync",
-                {"tx": tx_string}
+                {"tx": tx_string},
             )
-            
+
             if not broadcast_result:
                 return {
                     "success": False,
                     "hash": "",
                     "code": -1,
-                    "message": "Broadcast failed; no response from RPC"
+                    "message": "Broadcast failed; no response from RPC",
                 }
-            
+
             code = broadcast_result.get("code", 0)
             hash_value = broadcast_result.get("hash", "")
             log_msg = broadcast_result.get("log", "")
-            
+
             success = code == 0
-            
+
             logger.info(f"Transaction broadcast {'successful' if success else 'failed'}: hash={hash_value}, code={code}")
-            
+
             return {
                 "success": success,
                 "hash": hash_value,
                 "code": code,
-                "message": log_msg or ("Transaction accepted" if success else "Transaction rejected")
+                "message": log_msg or ("Transaction accepted" if success else "Transaction rejected"),
             }
         except Exception as e:
             logger.error(f"Error broadcasting transaction: {e}")
@@ -1065,32 +1167,32 @@ class QIENodeManager:
                 "success": False,
                 "hash": "",
                 "code": -1,
-                "message": f"Error: {str(e)}"
+                "message": f"Error: {str(e)}",
             }
-    
+
     def get_latest_block(self) -> Dict[str, Any]:
         """Get the latest block information."""
         try:
             block = self._rpc_call("block", {})
-            
+
             if not block:
                 return {
                     "found": False,
                     "message": "Failed to retrieve latest block",
                     "data": {},
-                    "height": 0
+                    "height": 0,
                 }
-            
+
             block_data = block.get("block", {})
             block_height = block_data.get("header", {}).get("height", "0")
-            
+
             logger.info(f"Latest block height: {block_height}")
-            
+
             return {
                 "found": True,
                 "message": "Latest block retrieved successfully",
                 "data": block,
-                "height": int(block_height) if block_height else 0
+                "height": int(block_height) if block_height else 0,
             }
         except Exception as e:
             logger.error(f"Error getting latest block: {e}")
@@ -1098,33 +1200,33 @@ class QIENodeManager:
                 "found": False,
                 "message": f"Error: {str(e)}",
                 "data": {},
-                "height": 0
+                "height": 0,
             }
-    
+
     def wait_for_sync(self, max_attempts: int = 60, interval: int = 5) -> Dict[str, Any]:
         """Wait for the node to sync with the network."""
         logger.info(f"Waiting for node to sync (max {max_attempts} attempts, {interval}s interval)")
-        
+
         for attempt in range(max_attempts):
             health = self.check_node_health()
-            
+
             if health["healthy"]:
                 logger.info(f"Node synced after {attempt + 1} attempts")
                 return {
                     "synced": True,
                     "message": "Node synced successfully",
                     "attempts": attempt + 1,
-                    "height": health["height"]
+                    "height": health["height"],
                 }
-            
+
             if attempt < max_attempts - 1:
                 logger.info(f"Sync attempt {attempt + 1}/{max_attempts}: height={health['height']}")
                 time.sleep(interval)
-        
+
         health = self.check_node_health()
         return {
             "synced": False,
             "message": "Node did not sync within timeout",
             "attempts": max_attempts,
-            "height": health["height"]
+            "height": health["height"],
         }

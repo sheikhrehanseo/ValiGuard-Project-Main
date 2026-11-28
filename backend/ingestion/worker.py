@@ -1,37 +1,36 @@
 from __future__ import annotations
 
-import logging
 import base64
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 import hashlib
 import json
+import logging
 import os
+from pathlib import Path
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
-import requests
 from sqlalchemy.exc import IntegrityError
 
-from qie_node_manager import QIENodeManager
+from qie_node_manager import QIENodeManager, get_configured_bridge_contracts
 
 # Phase 2 ML scoring.
 from ml.anomaly_model import AnomalyModel, get_model as get_anomaly_model
 
-# Canonical 4-tier severity scale
+# Canonical 4-tier severity scale & scoring
+from core.scoring import rescore_unscored_transactions, score_and_persist_transaction
 from core.severity import (
     is_alerting_severity,
     severity_from_score as _canonical_severity_from_score,
 )
-from core.scoring import score_and_persist_transaction
 
 # Phase 1 DB layer
-from database.db import DatabaseManager, DatabaseConfig
+from database.db import DatabaseConfig, DatabaseManager
 from database.models import (
     Alert,
     Bridge,
-    BridgeStatus,
     SeverityLevel,
     Transaction,
     TransactionStatus,
@@ -39,6 +38,10 @@ from database.models import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _utc_now_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def _severity_from_score(score_0_100: float) -> str:
@@ -112,17 +115,17 @@ def _coerce_float(value: Any, default: Optional[float] = None) -> Optional[float
 
 
 def _iso_to_datetime(value: Optional[str]) -> Optional[datetime]:
-    """Parse an ISO-8601 or hex epoch timestamp; return None on failure."""
+    """Parse an ISO-8601 or hex epoch timestamp into naive UTC; return None on failure."""
     if not value:
         return None
     if isinstance(value, (int, float)):
         try:
-            return datetime.utcfromtimestamp(float(value))
+            return datetime.fromtimestamp(float(value), tz=timezone.utc).replace(tzinfo=None)
         except (ValueError, OSError):
             return None
     if isinstance(value, str) and value.startswith(("0x", "0X")):
         try:
-            return datetime.utcfromtimestamp(int(value, 16))
+            return datetime.fromtimestamp(int(value, 16), tz=timezone.utc).replace(tzinfo=None)
         except (ValueError, OSError):
             return None
     try:
@@ -238,10 +241,91 @@ def _try_decode_ibc_packet_data(raw_packet_data: Any) -> Dict[str, Any]:
     return {}
 
 
+def _extract_cosmos_message(msg: Dict[str, Any], payload: Dict[str, Any]) -> Tuple[bool, Optional[Dict[str, Any]]]:
+    """Extract normalized fields from one Cosmos SDK message; return (is_ibc, fields)."""
+    msg_inner = msg.get("value") if isinstance(msg.get("value"), dict) else msg
+    msg_type = str(msg.get("@type") or msg.get("type") or "").lower()
+    packet = msg_inner.get("packet") if isinstance(msg_inner.get("packet"), dict) else {}
+    packet_data = _try_decode_ibc_packet_data(packet.get("data")) if packet else {}
+
+    sender = (
+        msg_inner.get("from_address")
+        or msg_inner.get("sender")
+        or msg_inner.get("signer")
+        or packet_data.get("sender")
+    )
+    receiver = (
+        msg_inner.get("to_address")
+        or msg_inner.get("receiver")
+        or msg_inner.get("recipient")
+        or packet_data.get("receiver")
+    )
+    raw_amt = (
+        msg_inner["amount"]
+        if "amount" in msg_inner
+        else msg_inner.get("token", msg_inner.get("value"))
+    )
+    if raw_amt is None and packet_data:
+        raw_amt = {
+            "amount": packet_data.get("amount"),
+            "denom": packet_data.get("denom", ""),
+        }
+    value = _coerce_float(raw_amt)
+
+    src_ch = msg_inner.get("source_channel") or packet.get("source_channel")
+    dst_ch = (
+        msg_inner.get("destination_channel")
+        or msg_inner.get("dest_channel")
+        or packet.get("destination_channel")
+    )
+    is_ibc = bool(packet or src_ch or dst_ch or "ibc" in msg_type)
+
+    source_chain = (
+        msg_inner.get("source_chain")
+        or msg_inner.get("sourceChain")
+        or payload.get("source_chain")
+    )
+    destination_chain = (
+        msg_inner.get("destination_chain")
+        or msg_inner.get("destinationChain")
+        or msg_inner.get("dest_chain")
+        or payload.get("destination_chain")
+    )
+    if is_ibc:
+        if not source_chain:
+            source_chain = (
+                f"IBC ({src_ch})"
+                if ("recv" in msg_type or packet) and src_ch
+                else ("QIE" if "transfer" in msg_type else "IBC")
+            )
+        if not destination_chain:
+            destination_chain = (
+                f"IBC ({dst_ch or src_ch})"
+                if "transfer" in msg_type and (dst_ch or src_ch)
+                else "QIE"
+            )
+    else:
+        if not source_chain and (sender or receiver):
+            source_chain = "QIE"
+        if not destination_chain and (sender or receiver):
+            destination_chain = "QIE"
+
+    if any(x is not None for x in (sender, receiver, value)):
+        return is_ibc, {
+            "sender": sender,
+            "receiver": receiver,
+            "value": value,
+            "source_chain": source_chain,
+            "destination_chain": destination_chain,
+        }
+    return is_ibc, None
+
+
 def _try_decode_raw_entry(raw_entry: Any) -> Optional[Dict[str, Any]]:
     """
     Attempt to decode a raw Tendermint / Cosmos / EVM transaction entry into
-    structured fields.
+    structured fields. Scans all messages in Cosmos multi-message transactions,
+    prioritizing cross-chain IBC messages over ordinary bank transfers.
     """
     payload: Optional[Dict[str, Any]] = None
     if isinstance(raw_entry, dict):
@@ -270,90 +354,27 @@ def _try_decode_raw_entry(raw_entry: Any) -> Optional[Dict[str, Any]]:
     elif isinstance(payload.get("msgs"), list):
         msgs = payload["msgs"]
 
-    if msgs and isinstance(msgs[0], dict):
-        first_msg = msgs[0]
-        msg_inner = first_msg.get("value") if isinstance(first_msg.get("value"), dict) else first_msg
-        msg_type = str(first_msg.get("@type") or first_msg.get("type") or "").lower()
-        packet = msg_inner.get("packet") if isinstance(msg_inner.get("packet"), dict) else {}
-        packet_data = _try_decode_ibc_packet_data(packet.get("data")) if packet else {}
+    tx_hash = str(
+        payload.get("hash")
+        or payload.get("tx_hash")
+        or payload.get("txHash")
+        or deterministic_raw_hash(raw_entry)
+    )
 
-        sender = (
-            msg_inner.get("from_address")
-            or msg_inner.get("sender")
-            or msg_inner.get("signer")
-            or packet_data.get("sender")
-        )
-        receiver = (
-            msg_inner.get("to_address")
-            or msg_inner.get("receiver")
-            or msg_inner.get("recipient")
-            or packet_data.get("receiver")
-        )
-        raw_amt = (
-            msg_inner["amount"]
-            if "amount" in msg_inner
-            else msg_inner.get("token", msg_inner.get("value"))
-        )
-        if raw_amt is None and packet_data:
-            raw_amt = {
-                "amount": packet_data.get("amount"),
-                "denom": packet_data.get("denom", ""),
-            }
-        value = _coerce_float(raw_amt)
-
-        src_ch = msg_inner.get("source_channel") or packet.get("source_channel")
-        dst_ch = (
-            msg_inner.get("destination_channel")
-            or msg_inner.get("dest_channel")
-            or packet.get("destination_channel")
-        )
-        is_ibc = bool(packet or src_ch or dst_ch or "ibc" in msg_type)
-
-        source_chain = (
-            msg_inner.get("source_chain")
-            or msg_inner.get("sourceChain")
-            or payload.get("source_chain")
-        )
-        destination_chain = (
-            msg_inner.get("destination_chain")
-            or msg_inner.get("destinationChain")
-            or msg_inner.get("dest_chain")
-            or payload.get("destination_chain")
-        )
-        if is_ibc:
-            if not source_chain:
-                source_chain = (
-                    f"IBC ({src_ch})"
-                    if ("recv" in msg_type or packet) and src_ch
-                    else ("QIE" if "transfer" in msg_type else "IBC")
-                )
-            if not destination_chain:
-                destination_chain = (
-                    f"IBC ({dst_ch or src_ch})"
-                    if "transfer" in msg_type and (dst_ch or src_ch)
-                    else "QIE"
-                )
-        else:
-            if not source_chain and (sender or receiver):
-                source_chain = "QIE"
-            if not destination_chain and (sender or receiver):
-                destination_chain = "QIE"
-
-        tx_hash = str(
-            payload.get("hash")
-            or payload.get("tx_hash")
-            or payload.get("txHash")
-            or deterministic_raw_hash(raw_entry)
-        )
-        if any(x is not None for x in (sender, receiver, value)):
-            return {
-                "tx_hash": tx_hash,
-                "sender": sender,
-                "receiver": receiver,
-                "value": value,
-                "source_chain": source_chain,
-                "destination_chain": destination_chain,
-            }
+    if msgs:
+        first_valid: Optional[Dict[str, Any]] = None
+        for msg in msgs:
+            if not isinstance(msg, dict):
+                continue
+            is_ibc, extracted = _extract_cosmos_message(msg, payload)
+            if extracted is None:
+                continue
+            if is_ibc:
+                return {"tx_hash": tx_hash, **extracted}
+            if first_valid is None:
+                first_valid = extracted
+        if first_valid is not None:
+            return {"tx_hash": tx_hash, **first_valid}
 
     sender = payload.get("sender") or payload.get("from") or payload.get("from_address")
     receiver = payload.get("receiver") or payload.get("to") or payload.get("to_address")
@@ -372,12 +393,6 @@ def _try_decode_raw_entry(raw_entry: Any) -> Optional[Dict[str, Any]]:
         or payload.get("dest_chain")
         or ("QIE" if (sender or receiver) else None)
     )
-    tx_hash = str(
-        payload.get("hash")
-        or payload.get("tx_hash")
-        or payload.get("txHash")
-        or deterministic_raw_hash(raw_entry)
-    )
 
     if any(x is not None for x in (sender, receiver, value)):
         return {
@@ -392,17 +407,35 @@ def _try_decode_raw_entry(raw_entry: Any) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _classify_evm_input_route(input_hex: str, value: Optional[float]) -> str:
-    """Classify an EVM transaction by its 4-byte function selector and value."""
+def _classify_evm_input_route(
+    input_hex: str,
+    value: Optional[float],
+    receiver: Optional[str] = None,
+    bridge_contracts: Optional[Set[str]] = None,
+) -> str:
+    """
+    Classify an EVM transaction honestly without inventing bridge labels for
+    ordinary native QIE transfers or standard ERC-20 approvals/transfers.
+    """
+    verified_bridges = (
+        bridge_contracts
+        if bridge_contracts is not None
+        else get_configured_bridge_contracts()
+    )
+    if receiver and receiver.lower() in verified_bridges:
+        return "QIE Bridge Contract"
+
     selector = (input_hex or "0x")[:10].lower()
-    if selector in ("0xa9059cbb", "0x23b872dd", "0x095ea7b3"):
-        return "QIE Token Bridge"
+    if selector == "0x095ea7b3":
+        return "QIE ERC-20 Approval"
+    if selector in ("0xa9059cbb", "0x23b872dd"):
+        return "QIE ERC-20 Transfer"
     if selector in ("0x38ed1739", "0x7ff36ab5", "0x18cbafe5", "0xe8e33700"):
         return "QIEDEX Liquidity Pool"
     if selector and selector != "0x" and len(selector) >= 10:
         return "QIE Smart Contract"
     if (value or 0.0) > 0:
-        return "QIE Native Bridge"
+        return "QIE Native Transfer"
     return "QIE Smart Contract"
 
 
@@ -412,15 +445,18 @@ def normalize_transaction(
 ) -> Dict[str, Any]:
     """
     Normalize a raw QIE Tendermint or EVM RPC transaction payload into the
-    Transaction schema shape (with honest zero values for 0-QIE contract calls).
+    Transaction schema shape (with honest zero values for 0-QIE contract calls
+    and honest route labels that never misclassify plain payments as bridges).
     """
     tx = raw_tx if isinstance(raw_tx, dict) else {}
     raw_entry = tx.get("_raw_entry")
+    configured_bridges = get_configured_bridge_contracts()
 
     raw_erc20_amount: Optional[int] = None
     explicit_asset_address = tx.get("asset_address")
     explicit_asset_symbol = tx.get("asset_symbol")
     explicit_bridge_address = tx.get("bridge_address")
+    original_to: Optional[str] = None
 
     if raw_entry is not None:
         decoded = _try_decode_raw_entry(raw_entry)
@@ -444,6 +480,7 @@ def normalize_transaction(
         )
         sender = tx.get("sender") or tx.get("from") or tx.get("from_address")
         receiver = tx.get("receiver") or tx.get("to") or tx.get("to_address")
+        original_to = receiver
         raw_val = tx.get("value") if tx.get("value") is not None else tx.get("amount")
         value = _coerce_float(raw_val)
         source_chain = tx.get("source_chain") or tx.get("sourceChain")
@@ -460,10 +497,10 @@ def normalize_transaction(
         if (value is None or value == 0.0) and receiver:
             erc20 = _decode_erc20_calldata(input_hex)
             if erc20 is not None:
-                # Capture the ERC-20 token contract address BEFORE replacing receiver/sender.
                 token_contract = str(receiver).lower()
                 explicit_asset_address = explicit_asset_address or token_contract
-                explicit_bridge_address = explicit_bridge_address or token_contract
+                if token_contract in configured_bridges:
+                    explicit_bridge_address = explicit_bridge_address or token_contract
                 explicit_asset_symbol = explicit_asset_symbol or "ERC20"
                 if "sender" in erc20:
                     sender = erc20["sender"]
@@ -480,15 +517,22 @@ def normalize_transaction(
                     except (ValueError, TypeError):
                         value = None
                 else:
-                    # Leave value None until IngestionWorker._handle_raw resolves decimals()
-                    # or Explorer /token-transfers provides normalized token units.
                     value = None
 
         if (sender or receiver) and source_chain is None and is_evm_tx:
-            if chain_id_int is not None and chain_id_int in _EVM_CHAIN_NAMES and chain_id_int != 1990:
+            if (
+                chain_id_int is not None
+                and chain_id_int in _EVM_CHAIN_NAMES
+                and chain_id_int not in (1990, 1983)
+            ):
                 source_chain = _EVM_CHAIN_NAMES[chain_id_int]
             else:
-                source_chain = _classify_evm_input_route(input_hex, value)
+                source_chain = _classify_evm_input_route(
+                    input_hex,
+                    value,
+                    receiver=original_to or receiver,
+                    bridge_contracts=configured_bridges,
+                )
         if (sender or receiver) and destination_chain is None and is_evm_tx:
             destination_chain = "QIE"
 
@@ -497,7 +541,7 @@ def normalize_transaction(
         or tx.get("time")
         or (tx.get("tx_result", {}) or {}).get("timestamp")
     )
-    timestamp = _iso_to_datetime(raw_ts) or datetime.utcnow()
+    timestamp = _iso_to_datetime(raw_ts) or _utc_now_naive()
 
     if tx.get("status") in ("pending", "confirmed", "failed"):
         status = tx["status"]
@@ -510,13 +554,14 @@ def normalize_transaction(
 
     bridge_chain_name = tx.get("bridge_chain_name") or source_chain
     bridge_address = explicit_bridge_address
-    if not bridge_address and bridge_chain_name:
-        if receiver and str(bridge_chain_name) != "QIE Native Transfer":
-            bridge_address = str(receiver).lower()
-        else:
-            bridge_address = "bridge:qie:native-transfer"
+    if not bridge_address:
+        for candidate in (original_to, receiver, sender):
+            if candidate and str(candidate).lower() in configured_bridges:
+                bridge_address = str(candidate).lower()
+                break
 
     default_symbol = "QIE" if value is not None and sender else None
+    now = _utc_now_naive()
     result = {
         "tx_hash": tx_hash,
         "bridge_id": bridge_id,
@@ -533,8 +578,8 @@ def normalize_transaction(
         "status": status,
         "anomaly_score": None,
         "is_flagged": False,
-        "created_at": datetime.utcnow(),
-        "updated_at": datetime.utcnow(),
+        "created_at": now,
+        "updated_at": now,
     }
     if raw_erc20_amount is not None:
         result["_raw_erc20_amount"] = raw_erc20_amount
@@ -547,6 +592,9 @@ class IngestionWorker:
     JSON-RPC, and QIE Mainnet Explorer API v2), normalizes each newly-seen
     transaction, scores it with the Isolation Forest anomaly model, and
     persists Transaction + AnomalyDetection + Alert rows to the database.
+
+    Persists block-height checkpoints to disk so restarts resume from the last
+    fully committed block without skipping downtime intervals.
     """
 
     def __init__(
@@ -558,6 +606,7 @@ class IngestionWorker:
         max_backoff: float = 10.0,
         bridge_id: Optional[int] = None,
         on_new_transaction: Optional[Callable[[Dict[str, Any]], None]] = None,
+        checkpoint_path: Optional[str] = None,
     ) -> None:
         self.node_manager = node_manager or QIENodeManager()
 
@@ -583,13 +632,89 @@ class IngestionWorker:
         self._last_tm_block_height: Optional[int] = None
         self._last_explorer_sync: float = 0.0
         self._last_validator_sync: float = 0.0
+        self._last_recovery_sync: float = 0.0
         self._erc20_metadata_cache: Dict[str, Tuple[Optional[int], Optional[str]]] = {}
         self._erc20_cache_lock = threading.Lock()
         self._missing_receipt_retries: Dict[int, int] = {}
         self._max_receipt_retries = 3
+        self.feed_health: Dict[str, str] = {
+            "tendermint_mempool": "unknown",
+            "evm_mempool": "unknown",
+            "evm_receipts": "unknown",
+        }
+
+        self._checkpoint_lock = threading.Lock()
+        self._checkpoint_key: Optional[str] = self._resolve_checkpoint_key()
+        self._checkpoint_path: Optional[Path] = self._resolve_checkpoint_path(checkpoint_path)
+        self._load_checkpoint()
 
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
+
+    def _resolve_checkpoint_key(self) -> Optional[str]:
+        config = getattr(self.db_manager, "config", None)
+        db_url = getattr(config, "db_url", None)
+        return str(db_url) if db_url else None
+
+    def _resolve_checkpoint_path(self, explicit_path: Optional[str]) -> Optional[Path]:
+        if explicit_path:
+            return Path(explicit_path)
+        env_path = os.getenv("VALIGUARD_CHECKPOINT_PATH", "").strip()
+        if not env_path or not self._checkpoint_key:
+            return None
+        lower_url = self._checkpoint_key.lower()
+        # Keep ephemeral pytest/in-memory DBs isolated from local runtime checkpoints.
+        if ":memory:" in lower_url or "pytest" in lower_url or "valiguard_test" in lower_url:
+            return None
+        candidate = Path(env_path)
+        if not candidate.is_absolute():
+            candidate = Path(__file__).resolve().parents[2] / candidate
+        return candidate
+
+    def _load_checkpoint(self) -> None:
+        if self._checkpoint_path is None or not self._checkpoint_path.exists():
+            return
+        try:
+            with self._checkpoint_lock:
+                raw = json.loads(self._checkpoint_path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return
+            entry = raw.get(self._checkpoint_key or "default")
+            if not isinstance(entry, dict) and ("evm_block_height" in raw or "tm_block_height" in raw):
+                entry = raw
+            if isinstance(entry, dict):
+                if entry.get("evm_block_height") is not None:
+                    self._last_evm_block_height = int(entry["evm_block_height"])
+                if entry.get("tm_block_height") is not None:
+                    self._last_tm_block_height = int(entry["tm_block_height"])
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Could not load ingestion checkpoint: %s", exc)
+
+    def _save_checkpoint(self) -> None:
+        if self._checkpoint_path is None:
+            return
+        try:
+            with self._checkpoint_lock:
+                self._checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+                store: Dict[str, Any] = {}
+                if self._checkpoint_path.exists():
+                    try:
+                        loaded = json.loads(self._checkpoint_path.read_text(encoding="utf-8"))
+                        if isinstance(loaded, dict):
+                            store = loaded
+                    except Exception:  # noqa: BLE001
+                        store = {}
+                key = self._checkpoint_key or "default"
+                store[key] = {
+                    "evm_block_height": self._last_evm_block_height,
+                    "tm_block_height": self._last_tm_block_height,
+                    "updated_at": _utc_now_naive().isoformat(),
+                }
+                tmp_path = self._checkpoint_path.with_suffix(".tmp")
+                tmp_path.write_text(json.dumps(store, indent=2), encoding="utf-8")
+                tmp_path.replace(self._checkpoint_path)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Could not persist ingestion checkpoint: %s", exc)
 
     def start(self, daemon: bool = True) -> None:
         """Start the polling loop in a background thread."""
@@ -641,6 +766,54 @@ class IngestionWorker:
             return bool(self.node_manager.is_public_qie_gateway())
         return False
 
+    def recover_unscored_transactions(self, limit: int = 100) -> int:
+        """Score any persisted transactions with NULL anomaly_score once the model is ready."""
+        if not hasattr(self.db_manager, "get_session"):
+            return 0
+        is_loaded_fn = getattr(self.anomaly_model, "is_loaded", None)
+        if not callable(is_loaded_fn) or not is_loaded_fn():
+            return 0
+
+        recovered_events: List[Dict[str, Any]] = []
+        try:
+            with self.db_manager.get_session() as session:
+                recovered = rescore_unscored_transactions(
+                    session=session,
+                    anomaly_model=self.anomaly_model,
+                    limit=limit,
+                )
+                for item in recovered:
+                    tx = item["transaction"]
+                    scored = item["score"]
+                    alert = item.get("alert")
+                    recovered_events.append({
+                        **tx.to_dict(),
+                        "transaction_id": tx.id,
+                        "is_update": True,
+                        "risk_score": scored.get("risk_score"),
+                        "severity": scored.get("severity"),
+                        "reason": scored.get("reason"),
+                        "initial_reason": scored.get("initial_reason"),
+                        "confidence": scored.get("confidence"),
+                        "inference_latency_ms": scored.get("inference_latency_ms"),
+                        "model_unavailable": False,
+                        "alert_id": alert.id if alert else None,
+                        "is_resolved": alert.is_resolved if alert else False,
+                        "resolved_at": alert.resolved_at.isoformat() if alert and alert.resolved_at else None,
+                        "alert_created_at": alert.created_at.isoformat() if alert else None,
+                    })
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Unscored transaction recovery skipped: %s", exc)
+            return 0
+
+        if self.on_new_transaction is not None:
+            for event in recovered_events:
+                try:
+                    self.on_new_transaction(event)
+                except Exception as exc:  # noqa: BLE001
+                    logger.error("on_new_transaction callback raised during recovery: %s", exc)
+        return len(recovered_events)
+
     def poll_once(self) -> List[Dict[str, Any]]:
         """
         Execute a single polling iteration across Tendermint RPC, Standard
@@ -651,6 +824,10 @@ class IngestionWorker:
         use_public_qie = self._is_public_qie_gateway()
 
         now = time.time()
+        if hasattr(self.db_manager, "get_session") and now - self._last_recovery_sync >= 30.0:
+            self.recover_unscored_transactions(limit=50)
+            self._last_recovery_sync = now
+
         if (use_public_qie or use_tendermint) and hasattr(self.db_manager, "get_session"):
             if now - self._last_validator_sync >= 30.0:
                 self._sync_live_qie_validators()
@@ -827,8 +1004,10 @@ class IngestionWorker:
             )
             symbol = self._decode_abi_string(sym_raw)
 
-        with self._erc20_cache_lock:
-            self._erc20_metadata_cache[key] = (decimals, symbol)
+        # Only cache once metadata is resolved so transient RPC failures can retry later.
+        if decimals is not None or symbol is not None:
+            with self._erc20_cache_lock:
+                self._erc20_metadata_cache[key] = (decimals, symbol)
         return decimals, symbol
 
     def _handle_raw(self, raw_tx: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -888,13 +1067,20 @@ class IngestionWorker:
         if persisted is None:
             return None
         scored = persisted["score"]
+        model_unavailable = bool(
+            scored.get("model_unavailable") or scored.get("risk_score") is None
+        )
         normalized["anomaly_score"] = scored["risk_score"]
         normalized["risk_score"] = scored["risk_score"]
         normalized["confidence"] = scored.get("confidence")
-        normalized["severity"] = scored["severity"]
+        normalized["severity"] = scored["severity"] if not model_unavailable else None
         normalized["reason"] = scored.get("reason")
+        normalized["initial_reason"] = scored.get("initial_reason")
         normalized["inference_latency_ms"] = scored.get("inference_latency_ms")
-        normalized["is_flagged"] = is_alerting_severity(scored["severity"])
+        normalized["model_unavailable"] = model_unavailable
+        normalized["is_flagged"] = (
+            False if model_unavailable else is_alerting_severity(scored["severity"])
+        )
         normalized["raw_entry"] = normalized.get("sender") is None
         if persisted.get("transaction") is not None:
             normalized["transaction_id"] = persisted["transaction"].id
@@ -921,7 +1107,6 @@ class IngestionWorker:
                     else TransactionStatus.PENDING
                 )
 
-                # Associate ONLY with pre-registered Bridge records; never auto-create synthetic bridges.
                 bridge_id = normalized.get("bridge_id")
                 bridge_addr = normalized.get("bridge_address")
                 if bridge_id is None and bridge_addr:
@@ -938,7 +1123,7 @@ class IngestionWorker:
                     value=normalized.get("value"),
                     sender=normalized.get("sender"),
                     receiver=normalized.get("receiver"),
-                    timestamp=normalized.get("timestamp") or datetime.utcnow(),
+                    timestamp=normalized.get("timestamp") or _utc_now_naive(),
                     status=status_enum,
                     bridge_id=bridge_id,
                     asset_symbol=normalized.get("asset_symbol"),
@@ -953,7 +1138,7 @@ class IngestionWorker:
                     "alert_created_at": alert.created_at.isoformat() if alert else None,
                 }
             return result
-        except IntegrityError as exc:
+        except IntegrityError:
             logger.warning("Transaction write failed: %s", normalized.get("tx_hash"))
             raise
 
@@ -967,50 +1152,81 @@ class IngestionWorker:
             result = self._fast_rpc_call("unconfirmed_txs")
         except Exception as exc:
             logger.warning("Mempool RPC unavailable: %s", exc)
+            self.feed_health["tendermint_mempool"] = "unavailable"
             return []
         if not result:
+            self.feed_health["tendermint_mempool"] = "unavailable"
             return []
         txs = result.get("txs") or []
+        self.feed_health["tendermint_mempool"] = "available" if txs else "empty"
         out: List[Dict[str, Any]] = []
         for entry in txs:
             out.append({"_source": "mempool", "_raw_entry": entry})
         return out
 
     def _fetch_latest_block_txs(self) -> Iterable[Dict[str, Any]]:
-        """Fetch transactions from the latest Tendermint block via QIENodeManager."""
+        """Fetch transactions from the latest Tendermint block(s), checkpointing each block."""
         try:
             block = self._fast_rpc_call("block")
         except Exception as exc:
             logger.warning("Block RPC unavailable: %s", exc)
-            return []
+            return
         block = block.get("block", {}) or {}
         if not block:
-            return []
+            return
         current_height = int((block.get("header") or {}).get("height") or 0)
         if current_height <= 0:
             return
-        start_height = self._last_tm_block_height + 1 if self._last_tm_block_height is not None else current_height
+        start_height = (
+            self._last_tm_block_height + 1
+            if self._last_tm_block_height is not None
+            else current_height
+        )
         for height in range(start_height, min(current_height, start_height + 99) + 1):
             candidate = block
             if height != current_height:
-                candidate = (self.node_manager.rpc_call("block", params={"height": str(height)}, timeout=3) or {}).get("block")
+                candidate = (
+                    self.node_manager.rpc_call("block", params={"height": str(height)}, timeout=3)
+                    or {}
+                ).get("block")
             if not candidate or int(candidate.get("header", {}).get("height") or 0) != height:
                 return
             header = candidate.get("header") or {}
             for entry in (candidate.get("data") or {}).get("txs") or []:
-                yield {"_source": "block", "_raw_entry": entry,
-                       "height": height, "timestamp": header.get("time")}
+                yield {
+                    "_source": "block",
+                    "_raw_entry": entry,
+                    "height": height,
+                    "timestamp": header.get("time"),
+                }
             self._last_tm_block_height = height
+            self._save_checkpoint()
 
     def _fetch_evm_mempool_txs(self) -> Iterable[Dict[str, Any]]:
-        """Fetch pending transactions from the EVM mempool via QIENodeManager."""
-        if not hasattr(self.node_manager, "get_evm_pending_transactions"):
+        """Fetch pending transactions from the EVM mempool, tracking availability honestly."""
+        if hasattr(self.node_manager, "get_evm_pending_transactions_status"):
+            try:
+                status = self.node_manager.get_evm_pending_transactions_status(timeout=2)
+                txs = status.get("transactions") or []
+                if not status.get("available"):
+                    self.feed_health["evm_mempool"] = "unavailable"
+                else:
+                    self.feed_health["evm_mempool"] = "available" if txs else "empty"
+            except Exception as exc:
+                logger.debug("EVM mempool RPC unavailable: %s", exc)
+                self.feed_health["evm_mempool"] = "unavailable"
+                return []
+        elif hasattr(self.node_manager, "get_evm_pending_transactions"):
+            try:
+                txs = self.node_manager.get_evm_pending_transactions(timeout=2)
+                self.feed_health["evm_mempool"] = "available" if txs else "empty"
+            except Exception as exc:
+                logger.debug("EVM mempool RPC unavailable: %s", exc)
+                self.feed_health["evm_mempool"] = "unavailable"
+                return []
+        else:
             return []
-        try:
-            txs = self.node_manager.get_evm_pending_transactions(timeout=2)
-        except Exception as exc:
-            logger.debug("EVM mempool RPC unavailable: %s", exc)
-            return []
+
         out: List[Dict[str, Any]] = []
         for tx in txs or []:
             if isinstance(tx, dict):
@@ -1019,29 +1235,36 @@ class IngestionWorker:
 
     def _fetch_evm_latest_block_txs(self) -> Iterable[Dict[str, Any]]:
         """
-        Fetch confirmed transactions from recent EVM blocks via QIENodeManager,
-        scanning any blocks missed since the previous poll iteration.
+        Fetch transactions from recent EVM blocks via QIENodeManager, scanning
+        blocks missed since the last persisted checkpoint and never marking a
+        transaction `confirmed` when its execution receipt is missing.
         """
         if not hasattr(self.node_manager, "get_evm_latest_block"):
-            return []
+            return
         try:
             latest_info = self.node_manager.get_evm_latest_block(
                 full_transactions=True, timeout=2
             )
         except Exception as exc:
             logger.debug("EVM block RPC unavailable: %s", exc)
-            return []
+            return
         if not isinstance(latest_info, dict) or not latest_info.get("found"):
-            return []
+            return
 
         current_height = int(latest_info.get("height") or 0)
-        start_height = (self._last_evm_block_height + 1
-                        if self._last_evm_block_height is not None else current_height)
-        # Bound each poll's work without dropping the rest of the backlog.
+        start_height = (
+            self._last_evm_block_height + 1
+            if self._last_evm_block_height is not None
+            else current_height
+        )
         for height in range(start_height, min(current_height, start_height + 99) + 1):
             try:
-                block = latest_info if height == current_height else self.node_manager.get_evm_block_by_number(
-                    height, full_transactions=True, timeout=3
+                block = (
+                    latest_info
+                    if height == current_height
+                    else self.node_manager.get_evm_block_by_number(
+                        height, full_transactions=True, timeout=3
+                    )
                 )
             except Exception:
                 return
@@ -1049,7 +1272,8 @@ class IngestionWorker:
                 return  # Retry the missing block on the next poll.
             block_txs = [tx for tx in (block.get("transactions") or []) if isinstance(tx, dict)]
             receipts: Dict[str, Any] = {}
-            if block_txs and hasattr(self.node_manager, "get_evm_transaction_receipt"):
+            has_receipt_client = hasattr(self.node_manager, "get_evm_transaction_receipt")
+            if block_txs and has_receipt_client:
                 hashes = [tx["hash"] for tx in block_txs if tx.get("hash")]
                 if hashes:
                     with ThreadPoolExecutor(max_workers=min(8, len(hashes))) as pool:
@@ -1070,22 +1294,35 @@ class IngestionWorker:
                     for tx in block_txs
                 )
                 if missing:
+                    self.feed_health["evm_receipts"] = "degraded"
                     attempts = self._missing_receipt_retries.get(height, 0) + 1
                     self._missing_receipt_retries[height] = attempts
                     if attempts < self._max_receipt_retries:
-                        return  # Retry this block until its execution results are available.
+                        return  # Retry this block until execution receipts arrive.
                     logger.warning(
-                        "EVM block %s still missing receipt(s) after %d attempts; proceeding with observed payloads",
+                        "EVM block %s still missing receipt(s) after %d attempts; "
+                        "persisting unverified transactions as pending rather than confirmed",
                         height,
                         attempts,
                     )
+                else:
+                    self.feed_health["evm_receipts"] = "available"
 
             self._missing_receipt_retries.pop(height, None)
             for tx in block_txs:
-                status = "confirmed"
-                receipt = receipts.get(tx.get("hash"))
-                if isinstance(receipt, dict) and receipt.get("status") in (0, "0x0", "0x00"):
-                    status = "failed"
+                if has_receipt_client:
+                    receipt = receipts.get(tx.get("hash"))
+                    receipt_status = receipt.get("status") if isinstance(receipt, dict) else None
+                    if receipt_status in (0, "0x0", "0x00", False):
+                        status = "failed"
+                    elif receipt_status in (1, "0x1", "0x01", True):
+                        status = "confirmed"
+                    else:
+                        # Never fabricate confirmation when execution receipt is missing.
+                        status = "pending"
+                else:
+                    status = "confirmed"
+
                 yield {
                     **tx,
                     "_source": "block",
@@ -1093,5 +1330,7 @@ class IngestionWorker:
                     "height": height,
                     "timestamp": tx.get("timestamp") or block.get("timestamp"),
                 }
-            # The caller has persisted every yielded transaction before advancing.
+
+            # Caller has persisted every yielded transaction before advancing.
             self._last_evm_block_height = height
+            self._save_checkpoint()

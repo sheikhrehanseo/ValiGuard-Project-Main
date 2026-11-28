@@ -5,12 +5,11 @@ from __future__ import annotations
 import argparse
 import atexit
 import os
-import signal
+from pathlib import Path
 import socket
 import subprocess
 import sys
 import time
-from pathlib import Path
 from typing import Dict, List, Optional
 
 try:
@@ -22,6 +21,8 @@ ROOT = Path(__file__).resolve().parent
 VENV_DIR = ROOT / "venv"
 BACKEND_URL = "http://127.0.0.1:5000"
 FRONTEND_URL = "http://127.0.0.1:3001"
+DEFAULT_LIVE_DB_URL = "sqlite:///./valiguard.db"
+DEFAULT_DEMO_DB_URL = "sqlite:///./valiguard_demo.db"
 REQUIRED_DEPENDENCIES = ("requests", "flask", "flask_socketio")
 
 
@@ -125,14 +126,25 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def configure_environment(demo: bool, base: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """Build runtime environment while isolating demo traffic from the live database."""
     environment = dict(base or os.environ)
+    live_db = environment.get("DATABASE_URL") or DEFAULT_LIVE_DB_URL
     if demo:
+        demo_db = (environment.get("DEMO_DATABASE_URL") or DEFAULT_DEMO_DB_URL).strip()
+        if demo_db == live_db:
+            raise RuntimeError(
+                "DEMO_DATABASE_URL must be different from DATABASE_URL so simulated "
+                "traffic cannot contaminate the live database."
+            )
         environment["VALIGUARD_INGESTION_WORKER"] = "0"
         environment["NEXT_PUBLIC_DEMO_MODE"] = "true"
+        environment["DATABASE_URL"] = demo_db
+        environment["VALIGUARD_CHECKPOINT_PATH"] = ""
     else:
         environment["VALIGUARD_INGESTION_WORKER"] = "1"
         environment.setdefault("MEMPOOL_ENABLED", "1")
         environment["NEXT_PUBLIC_DEMO_MODE"] = "false"
+        environment.setdefault("DATABASE_URL", live_db)
     return environment
 
 
@@ -241,8 +253,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     npm = "npm.cmd" if os.name == "nt" else "npm"
     processes: List[subprocess.Popen] = []
 
-    # Reap children even if main() exits through an unexpected path (not a
-    # hard SIGKILL — nothing can recover from that; see README).
     atexit.register(cleanup_for_tests, processes)
 
     try:
@@ -263,6 +273,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"  Dashboard: {FRONTEND_URL}")
         print(f"  API:       {BACKEND_URL}")
         print(f"  Health:    {BACKEND_URL}/health")
+        print(f"  Database:  {env.get('DATABASE_URL')}")
         print(f"  Mode:      {'demo (mock data)' if args.demo else 'QIE Real Mode (live worker + mempool enabled)'}{' + traffic simulator' if (args.demo and args.simulate) else ''}")
         if not args.no_browser:
             import webbrowser
