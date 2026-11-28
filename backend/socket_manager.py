@@ -2,16 +2,24 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-import time
+from datetime import datetime, timezone
 from threading import Lock
+import time
 from typing import Any, Dict
 
 from flask import Flask, request
 from flask_socketio import SocketIO, join_room
 
-from core.severity import is_alerting_severity, severity_from_score
 from auth.jwt_auth import decode_token
+from core.severity import is_alerting_severity, severity_from_score
+
+
+def _emit_timestamps() -> Dict[str, Any]:
+    now = datetime.now(timezone.utc)
+    return {
+        "emitted_at": now.isoformat().replace("+00:00", "Z"),
+        "emitted_at_ms": int(now.timestamp() * 1000),
+    }
 
 
 class SocketManager:
@@ -52,16 +60,23 @@ class SocketManager:
         payload = self._transaction_payload(transaction)
         self._emit("new_transaction", payload, to=self.dashboard_room)
 
-        if payload["anomaly_score"] is not None and is_alerting_severity(payload["severity"]):
+        if (
+            not payload["model_unavailable"]
+            and payload["anomaly_score"] is not None
+            and payload["severity"]
+            and is_alerting_severity(payload["severity"])
+        ):
             self._emit("new_anomaly", self._anomaly_payload(payload), to=self.dashboard_room)
 
         if payload["alert_id"] is not None:
             if payload["is_resolved"]:
                 self.emit_alert_resolved({
-                    "alert_id": payload["alert_id"], "tx_hash": payload["tx_hash"],
-                    "is_resolved": True, "resolved_at": payload["resolved_at"],
+                    "alert_id": payload["alert_id"],
+                    "tx_hash": payload["tx_hash"],
+                    "is_resolved": True,
+                    "resolved_at": payload["resolved_at"],
                 })
-            elif is_alerting_severity(payload["severity"]):
+            elif payload["severity"] and is_alerting_severity(payload["severity"]):
                 self._emit("new_alert", self._alert_payload(payload), to=self.dashboard_room)
 
     def emit_node_status(self, status: Dict[str, Any]) -> None:
@@ -74,7 +89,7 @@ class SocketManager:
 
     def emit_alert(self, alert: Dict[str, Any]) -> None:
         """Publish a manually triggered or committed alert event to dashboard clients."""
-        timestamp = alert.get("timestamp") or alert.get("created_at") or datetime.utcnow()
+        timestamp = alert.get("timestamp") or alert.get("created_at") or datetime.now(timezone.utc)
         score = alert.get("anomaly_score")
         alert_id = alert.get("alert_id") or alert.get("id")
         payload = {
@@ -85,9 +100,11 @@ class SocketManager:
             "anomaly_score": score,
             "risk_score": alert.get("risk_score", score),
             "reason": alert.get("reason") or alert.get("message"),
+            "initial_reason": alert.get("initial_reason") or alert.get("reason") or alert.get("message"),
             "message": alert.get("message") or alert.get("reason") or "Security alert triggered",
             "is_resolved": bool(alert.get("is_resolved", False)),
             "timestamp": timestamp.isoformat() if hasattr(timestamp, "isoformat") else str(timestamp),
+            **_emit_timestamps(),
         }
         self._emit("new_alert", payload, to=self.dashboard_room)
 
@@ -95,9 +112,14 @@ class SocketManager:
     def _transaction_payload(transaction: Dict[str, Any]) -> Dict[str, Any]:
         timestamp = transaction.get("timestamp")
         anomaly_score = transaction.get("anomaly_score")
+        model_unavailable = bool(
+            transaction.get("model_unavailable") or anomaly_score is None
+        )
         severity = transaction.get("severity")
-        if severity is None:
-            severity = severity_from_score(anomaly_score) if anomaly_score is not None else "low"
+        if model_unavailable:
+            severity = None
+        elif severity is None:
+            severity = severity_from_score(anomaly_score)
 
         return {
             "id": transaction.get("transaction_id", transaction.get("id")),
@@ -111,18 +133,21 @@ class SocketManager:
             "asset_address": transaction.get("asset_address"),
             "is_update": transaction.get("is_update", False),
             "inference_latency_ms": transaction.get("inference_latency_ms"),
+            "model_unavailable": model_unavailable,
             "sender": transaction.get("sender"),
             "receiver": transaction.get("receiver"),
             "status": transaction.get("status"),
             "anomaly_score": anomaly_score,
             "risk_score": transaction.get("risk_score", anomaly_score),
-            "is_flagged": transaction.get("is_flagged"),
+            "is_flagged": False if model_unavailable else transaction.get("is_flagged"),
             "raw_entry": transaction.get("raw_entry", transaction.get("sender") is None),
             "severity": severity,
             "reason": transaction.get("reason"),
+            "initial_reason": transaction.get("initial_reason") or transaction.get("reason"),
             "source_chain": transaction.get("source_chain"),
             "destination_chain": transaction.get("destination_chain"),
             "timestamp": timestamp.isoformat() if hasattr(timestamp, "isoformat") else str(timestamp),
+            **_emit_timestamps(),
         }
 
     @staticmethod
@@ -133,7 +158,10 @@ class SocketManager:
             "risk_score": transaction["risk_score"],
             "severity": transaction["severity"],
             "reason": transaction["reason"],
+            "initial_reason": transaction.get("initial_reason") or transaction["reason"],
             "timestamp": transaction["timestamp"],
+            "emitted_at": transaction["emitted_at"],
+            "emitted_at_ms": transaction["emitted_at_ms"],
         }
 
     @staticmethod
@@ -148,7 +176,10 @@ class SocketManager:
             "anomaly_score": score,
             "risk_score": transaction["risk_score"],
             "reason": transaction["reason"],
+            "initial_reason": transaction.get("initial_reason") or transaction["reason"],
             "message": f"Anomaly score {score_display} on {transaction['tx_hash']}",
             "is_resolved": transaction["is_resolved"],
             "timestamp": transaction.get("alert_created_at") or transaction["timestamp"],
+            "emitted_at": transaction["emitted_at"],
+            "emitted_at_ms": transaction["emitted_at_ms"],
         }

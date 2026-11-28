@@ -57,14 +57,6 @@ class AnomalyModel:
         detector_name: Optional[str] = None,
         watchlist: Optional[WalletWatchlist] = None,
     ):
-        """
-        Initialize anomaly model.
-
-        Args:
-            model_dir: Directory containing model files
-            detector_name: Registered detector name (defaults to VALIGUARD_ML_DETECTOR)
-            watchlist: Optional per-instance WalletWatchlist override
-        """
         self.model_dir = model_dir
         self.detector_name = detector_name
         self.detector: BaseAnomalyDetector = create_detector(
@@ -85,12 +77,7 @@ class AnomalyModel:
         }
 
     def _load_model(self) -> bool:
-        """
-        Load persisted model from disk via the configured BaseAnomalyDetector.
-
-        Returns:
-            True if model loaded successfully, False otherwise
-        """
+        """Load persisted model from disk via the configured BaseAnomalyDetector."""
         if not FEATURE_EXTRACTION_AVAILABLE:
             logger.warning("Cannot load model: feature_extraction not available")
             self._init_fallback()
@@ -184,14 +171,9 @@ class AnomalyModel:
         """
         Score a transaction for anomaly risk.
 
-        Args:
-            transaction: Transaction model instance with value, sender, timestamp
-            extractor: Optional asset-scoped FeatureExtractor
-
-        Returns:
-            Dictionary containing risk_score (0-100), confidence, severity,
-            reason, model_version, prediction, features, inference_latency_ms,
-            flagged_wallet_match, and traffic_sensitivity.
+        Keeps `transaction.value is None` (unknown volume) distinct from an
+        explicit `0.0` transfer so undecoded raw entries are never suppressed
+        as routine 0-QIE contract/oracle heartbeats.
         """
         start_perf = time.perf_counter()
         active_extractor = extractor if extractor is not None else self.feature_extractor
@@ -211,6 +193,13 @@ class AnomalyModel:
 
         try:
             watchlist_match = self.watchlist.match_transaction(transaction)
+            tx_hash = getattr(transaction, "tx_hash", None)
+
+            # Snapshot prior numeric values BEFORE extract_features updates rolling history.
+            if hasattr(active_extractor, "get_prior_values"):
+                historical_values = active_extractor.get_prior_values(tx_hash)
+            else:
+                historical_values = list(getattr(active_extractor, "_value_history", ()))
 
             value_spike_ratio = (
                 active_extractor.compute_value_spike_ratio(transaction, exclude_latest=False)
@@ -238,7 +227,7 @@ class AnomalyModel:
                     "sender": getattr(transaction, "sender", None),
                     "receiver": getattr(transaction, "receiver", None),
                     "value": getattr(transaction, "value", None),
-                    "tx_hash": getattr(transaction, "tx_hash", None),
+                    "tx_hash": tx_hash,
                     "timestamp": getattr(transaction, "timestamp", None),
                     "asset_symbol": getattr(transaction, "asset_symbol", None),
                     "asset_address": getattr(transaction, "asset_address", None),
@@ -258,29 +247,37 @@ class AnomalyModel:
 
             # Keep explicit value outlier and sender burst signals monotonic
             # with the ML detector output, gated against tiny cold-start baselines.
-            historical_values = list(
-                getattr(active_extractor, "_value_history", ())
-            )[:-1]
+            value_available = transaction.value is not None
+            tx_val = float(transaction.value) if value_available else 0.0
             historical_max = max(historical_values, default=0.0)
-            tx_val = float(transaction.value) if transaction.value is not None else 0.0
-            is_value_outlier = features[0] >= 2.0 or (
-                len(historical_values) >= 5
-                and historical_max >= 1.0
-                and tx_val >= 100.0
-                and tx_val >= historical_max * 10
+            is_value_outlier = value_available and (
+                features[0] >= 2.0
+                or (
+                    len(historical_values) >= 5
+                    and historical_max >= 1.0
+                    and tx_val >= 100.0
+                    and tx_val >= historical_max * 10
+                )
             )
             freq_dev = float(features[1])
+
             if is_value_outlier:
                 risk_score = max(risk_score, 80)
-            elif tx_val > 0 and (freq_dev >= 2.0 or features[0] >= 1.5):
+            elif value_available and tx_val > 0 and (freq_dev >= 2.0 or features[0] >= 1.5):
                 risk_score = max(risk_score, 65)
-            elif tx_val > 0 and (freq_dev >= 0.8 or features[0] >= 1.15):
+            elif value_available and tx_val > 0 and (freq_dev >= 0.8 or features[0] >= 1.15):
                 risk_score = max(risk_score, 45)
-            elif tx_val == 0 and freq_dev >= 4.0:
+            elif value_available and tx_val == 0 and freq_dev >= 4.0:
                 risk_score = max(risk_score, 65)
-            elif tx_val == 0 and freq_dev >= 2.2:
+            elif value_available and tx_val == 0 and freq_dev >= 2.2:
                 risk_score = max(risk_score, 45)
-            elif tx_val == 0 and risk_score >= 40 and freq_dev < 1.5 and not watchlist_match:
+            elif (
+                value_available
+                and tx_val == 0
+                and risk_score >= 40
+                and freq_dev < 1.5
+                and not watchlist_match
+            ):
                 # Prevent routine 0-QIE oracle heartbeats during off-hours from false-alarming
                 risk_score = 25
 
@@ -304,6 +301,7 @@ class AnomalyModel:
                 prediction,
                 value_spike_ratio=value_spike_ratio,
                 watchlist_match=watchlist_match,
+                value_available=value_available,
             )
             inference_latency_ms = round(
                 (time.perf_counter() - start_perf) * 1000.0, 3
@@ -341,28 +339,13 @@ class AnomalyModel:
             return res
 
     def _convert_to_risk_score(self, decision_score: float) -> int:
-        """
-        Convert Isolation Forest decision score to risk score.
-
-        Decision score: negative = anomalous, positive = normal
-        Typical range: -0.5 to 0.5
-
-        Returns:
-            Risk score 0-100 (clamped)
-        """
+        """Convert Isolation Forest decision score to 0-100 risk score."""
         normalized = (0.5 - decision_score) / 1.0
         risk = int(normalized * 100)
         return max(0, min(100, risk))
 
     def _calculate_confidence(self, decision_score: float) -> int:
-        """
-        Calculate confidence based on decision score magnitude.
-
-        Higher absolute scores = more confident prediction.
-
-        Returns:
-            Confidence 0-100
-        """
+        """Calculate confidence (50-100) based on decision score magnitude."""
         abs_score = abs(decision_score)
         confidence = int(min(abs_score / 0.3 * 100, 100))
         return max(50, confidence)
@@ -378,6 +361,7 @@ class AnomalyModel:
         prediction: int,
         value_spike_ratio: Optional[float] = None,
         watchlist_match: Optional[Dict[str, str]] = None,
+        value_available: bool = True,
     ) -> str:
         """
         Generate human-readable audit reasoning for the anomaly score.
@@ -407,11 +391,12 @@ class AnomalyModel:
             else value_norm
         )
 
-        # 1. Volume spike
-        if value_norm > 1.5 or effective_spike >= 2.0:
-            reasons.append(f"{effective_spike:.1f}x volume spike vs. baseline")
-        elif value_norm > 1.0 or effective_spike > 1.2:
-            reasons.append("elevated transaction value")
+        # 1. Volume spike (only when volume was actually observed)
+        if value_available:
+            if value_norm > 1.5 or effective_spike >= 2.0:
+                reasons.append(f"{effective_spike:.1f}x volume spike vs. baseline")
+            elif value_norm > 1.0 or effective_spike > 1.2:
+                reasons.append("elevated transaction value")
 
         # 2. Temporal pattern via continuous angle recovery (0..24h)
         hour_sin, hour_cos = float(features[2]), float(features[3])
@@ -434,12 +419,7 @@ class AnomalyModel:
         return "; ".join(reasons[:3])
 
     def _fallback_score(self, transaction) -> Dict[str, Any]:
-        """
-        Fallback scoring when model not available.
-
-        The caller persists the transaction with a NULL score and does not
-        create anomaly or alert rows until a trained model is available.
-        """
+        """Fallback scoring when model not available."""
         return {
             "risk_score": None,
             "confidence": 0,

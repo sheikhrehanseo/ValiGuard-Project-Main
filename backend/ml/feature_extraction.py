@@ -4,114 +4,108 @@ Extracts feature vectors from Transaction objects for ML pipeline (FR-08).
 
 Features extracted:
 - Transaction value (normalized)
-- Frequency deviation from rolling per-sender baseline
+- Frequency deviation from rolling per-sender baseline (causal, deduplicated)
 - Time-of-day/temporal patterns
 """
 
-from datetime import datetime, timedelta
+from collections import deque
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, List, Optional, Tuple
 import numpy as np
-from collections import deque
+
+
+def _utc_now_naive() -> datetime:
+    """Return current UTC time as a naive datetime matching SQLAlchemy columns."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def _as_naive_utc(ts: Optional[datetime]) -> datetime:
     """Normalize optional aware timestamps to naive UTC for consistent window arithmetic."""
     if ts is None:
-        return datetime.utcnow()
+        return _utc_now_naive()
     if getattr(ts, "tzinfo", None) is not None:
-        return ts.replace(tzinfo=None)
+        return ts.astimezone(timezone.utc).replace(tzinfo=None)
     return ts
 
 
 class FeatureExtractor:
     """
     Extracts feature vectors from transactions for anomaly detection.
-    
-    Maintains rolling baseline statistics for value and frequency calculations.
-    Thread-safe for single-threaded applications.
+
+    Maintains rolling baseline statistics for value and frequency calculations:
+    - Excludes future timestamps (`ts <= timestamp`) so historical/out-of-order
+      scoring is strictly causal.
+    - Deduplicates rolling updates by `tx_hash` so pending->confirmed re-scores
+      count each logical transaction once.
+    - Excludes unknown (`None`) values from `_value_history` so undecoded raw
+      entries do not distort volume percentiles.
     """
-    
+
     def __init__(
         self,
         rolling_window_hours: int = 24,
         history_size: int = 1000,
-        normalization_percentile: float = 95.0
+        normalization_percentile: float = 95.0,
     ):
-        """
-        Initialize feature extractor.
-        
-        Args:
-            rolling_window_hours: Time window for baseline calculation
-            history_size: Max transactions to keep in rolling history
-            normalization_percentile: Percentile for value normalization
-        """
         self.rolling_window_hours = rolling_window_hours
         self.history_size = history_size
         self.normalization_percentile = normalization_percentile
-        
-        # Rolling history: (timestamp, sender, value)
+
+        # Rolling history: (timestamp, sender, value_or_none)
         self._history: deque = deque(maxlen=history_size)
+        self._history_hashes: deque = deque(maxlen=history_size)
+        # Numeric-only value history for percentile normalization
         self._value_history: deque = deque(maxlen=history_size)
-    
+        self._value_hashes: deque = deque(maxlen=history_size)
+
+    def get_prior_values(self, tx_hash: Optional[str] = None) -> List[float]:
+        """Return historical numeric values excluding the current tx_hash if already recorded."""
+        if not tx_hash:
+            return list(self._value_history)
+        return [
+            val
+            for val, h in zip(self._value_history, self._value_hashes)
+            if h != tx_hash
+        ]
+
     def extract_features(
         self,
         transaction,
-        historical_transactions: Optional[List] = None
+        historical_transactions: Optional[List] = None,
     ) -> np.ndarray:
         """
         Extract feature vector from a transaction.
-        
-        Args:
-            transaction: Transaction model instance
-            historical_transactions: Optional list of historical transactions
-                                     for baseline calculation. If None, uses
-                                     internal rolling history.
-        
+
         Returns:
             Feature vector as numpy array with shape (6,)
             [value_normalized, freq_deviation, hour_sin, hour_cos,
              day_sin, day_cos]
         """
-        # Value feature (capped at 2.0 for model stability)
         value_normalized = self._extract_value_feature(transaction)
-        
-        # Frequency feature (per-sender deviation & burst detection)
         freq_deviation = self._extract_frequency_feature(
             transaction, historical_transactions
         )
-        
-        # Temporal features
         hour_sin, hour_cos, day_sin, day_cos = self._extract_temporal_features(
             transaction
         )
-        
-        # Update rolling history
+
         self._update_history(transaction)
-        
+
         return np.array([
             value_normalized,
             freq_deviation,
             hour_sin,
             hour_cos,
             day_sin,
-            day_cos
+            day_cos,
         ])
-    
+
     def extract_batch(
         self,
         transactions: List,
-        historical_transactions: Optional[List] = None
+        historical_transactions: Optional[List] = None,
     ) -> np.ndarray:
-        """
-        Extract features from multiple transactions.
-        
-        Args:
-            transactions: List of Transaction instances
-            historical_transactions: Historical data for baseline
-        
-        Returns:
-            Feature matrix of shape (n_transactions, 6)
-        """
+        """Extract features from multiple transactions."""
         features = []
         for tx in transactions:
             features.append(
@@ -123,10 +117,6 @@ class FeatureExtractor:
         """
         Compute the unclipped ratio of the transaction's value relative to the
         historical baseline prior to including the current transaction.
-
-        Used by AnomalyModel to generate accurate human-readable spike
-        explanations (e.g., '10.0x volume spike vs. baseline') while keeping
-        the ML input feature capped at 2.0.
         """
         if transaction.value is None:
             return 0.0
@@ -134,8 +124,9 @@ class FeatureExtractor:
         if value <= 0:
             return 0.0
 
-        history_list = list(self._value_history)
-        if exclude_latest and history_list:
+        tx_hash = getattr(transaction, "tx_hash", None)
+        history_list = self.get_prior_values(tx_hash)
+        if exclude_latest and history_list and not tx_hash:
             prior_values = [v for v in history_list[:-1] if v > 0]
         else:
             prior_values = [v for v in history_list if v > 0]
@@ -190,89 +181,86 @@ class FeatureExtractor:
             self._update_history(tx)
             count += 1
         return count
-    
+
     def _extract_value_feature(self, transaction) -> float:
         """
         Extract normalized transaction value.
-        
-        Uses rolling percentile-based normalization for robustness
-        against outliers.
-        
+
         Returns:
-            Normalized value in [0, 2.0] range
+            Normalized value in [0, 2.0] range (0.0 when value is unavailable).
         """
-        # Unknown raw-entry volume is neutral for feature input only.
         if transaction.value is None:
             return 0.0
         value = float(transaction.value)
-        
-        if len(self._value_history) < 10:
-            # Not enough history, use log scaling
-            return min(np.log1p(value) / 20.0, 1.0)
-        
-        # Percentile-based normalization
-        values = np.array(list(self._value_history))
+
+        prior_values = self.get_prior_values(getattr(transaction, "tx_hash", None))
+        if len(prior_values) < 10:
+            return min(np.log1p(max(value, 0.0)) / 20.0, 1.0)
+
+        values = np.array(prior_values, dtype=float)
         cap = np.percentile(values, self.normalization_percentile)
-        
+
         if cap <= 0:
             return 0.0
-        
-        return min(value / cap, 2.0)  # Cap at 2.0 for outliers
-    
+
+        return min(value / cap, 2.0)
+
     def _extract_frequency_feature(
         self,
         transaction,
-        historical_transactions: Optional[List] = None
+        historical_transactions: Optional[List] = None,
     ) -> float:
         """
-        Calculate frequency deviation from the rolling per-sender baseline.
-        
-        Compares the sender's transaction count in the rolling window against
-        the average transaction count per unique active sender.
-        
-        Returns:
-            Deviation score in [-1.0, 10.0] where:
-              -1.0 = first-time sender in window
-               0.0 = at baseline per-sender rate (or insufficient history)
-              >0.0 = sender frequency exceeds per-sender baseline (burst/flood)
+        Calculate frequency deviation from the causal rolling per-sender baseline.
+
+        Only considers observations with `cutoff_time <= ts <= timestamp` and
+        excludes the current `tx_hash` if it was already recorded (e.g., on
+        pending -> confirmed re-scoring).
         """
         sender = transaction.sender
         if not sender or sender == "unknown":
             return 0.0
 
         timestamp = _as_naive_utc(getattr(transaction, "timestamp", None))
-        
-        # Get relevant history
+        tx_hash = getattr(transaction, "tx_hash", None)
+
         if historical_transactions is not None:
-            history = historical_transactions
+            paired_history = [(entry, None) for entry in historical_transactions]
         else:
-            history = list(self._history)
-        
-        if len(history) < 5:
+            paired_history = list(zip(self._history, self._history_hashes))
+
+        if len(paired_history) < 5:
             return 0.0
-        
+
         cutoff_time = timestamp - timedelta(hours=self.rolling_window_hours)
-        window_entries = [
-            (_as_naive_utc(ts), s) for ts, s, _ in history
-            if _as_naive_utc(ts) >= cutoff_time and s and s != "unknown"
-        ]
+        window_entries = []
+        for entry, entry_hash in paired_history:
+            if tx_hash and entry_hash == tx_hash:
+                continue
+            ts, s = entry[0], entry[1]
+            naive_ts = _as_naive_utc(ts)
+            if cutoff_time <= naive_ts <= timestamp and s and s != "unknown":
+                window_entries.append((naive_ts, s))
+
         recent_all = len(window_entries)
         if recent_all <= 0:
             return 0.0
 
-        # Count how many times this sender has transacted in the window
         recent_sender = sum(1 for _, s in window_entries if s == sender)
         if recent_sender == 0:
-            # First time seeing this sender in the rolling window
             return -1.0
 
         unique_senders = max(len({s for _, s in window_entries}), 1)
         sender_active_count = float(recent_sender + 1)
 
-        # Short-window burst density (catches rapid floods even when one sender dominates traffic)
         burst_cutoff = timestamp - timedelta(minutes=5)
         short_sender_count = (
-            sum(1 for ts, s in window_entries if s == sender and ts >= burst_cutoff) + 1
+            sum(
+                1
+                for ts, s in window_entries
+                if s == sender and burst_cutoff <= ts <= timestamp
+            )
+            + 1
         )
         burst_deviation = float(short_sender_count - 1) if short_sender_count >= 4 else -1.0
 
@@ -282,60 +270,78 @@ class FeatureExtractor:
             peer_deviation = (sender_active_count / max(peer_avg, 1.0)) - 1.0
             deviation = max(peer_deviation, burst_deviation)
         else:
-            # Solo sender in a quiet window: normal spacing stays <= 0; rapid 5-min burst triggers
             solo_expected = max(float(recent_all), 3.0)
             solo_deviation = (sender_active_count / solo_expected) - 1.0
             deviation = max(solo_deviation, burst_deviation)
 
-        # Normalize to [-1.0, 10.0]
         return float(min(max(deviation, -1.0), 10.0))
-    
+
     def _extract_temporal_features(
         self, transaction
     ) -> Tuple[float, float, float, float]:
-        """
-        Extract cyclical time features.
-        
-        Uses sin/cos encoding for hour of day and day of week to
-        capture temporal patterns without discontinuity.
-        
-        Returns:
-            Tuple of (hour_sin, hour_cos, day_sin, day_cos)
-        """
+        """Extract cyclical sin/cos time features for hour of day and day of week."""
         timestamp = _as_naive_utc(getattr(transaction, "timestamp", None))
-        
-        # Hour of day (0-23)
+
         hour = timestamp.hour + timestamp.minute / 60.0
         hour_rad = (hour / 24.0) * 2 * np.pi
         hour_sin = np.sin(hour_rad)
         hour_cos = np.cos(hour_rad)
-        
-        # Day of week (0-6)
+
         day = timestamp.weekday()
         day_rad = (day / 7.0) * 2 * np.pi
         day_sin = np.sin(day_rad)
         day_cos = np.cos(day_rad)
-        
+
         return hour_sin, hour_cos, day_sin, day_cos
-    
+
     def _update_history(self, transaction) -> None:
-        """Update rolling history with new transaction."""
+        """Update rolling history once per logical tx_hash, omitting None values from _value_history."""
         timestamp = _as_naive_utc(getattr(transaction, "timestamp", None))
         sender = transaction.sender
-        value = float(transaction.value) if transaction.value is not None else 0.0
-        
-        self._history.append((timestamp, sender, value))
-        self._value_history.append(value)
-    
+        raw_value = transaction.value
+        numeric_value = float(raw_value) if raw_value is not None else None
+        tx_hash = getattr(transaction, "tx_hash", None)
+
+        if tx_hash:
+            # Update existing history slot in place instead of double-counting
+            for idx, existing_hash in enumerate(self._history_hashes):
+                if existing_hash == tx_hash:
+                    prev_ts, prev_sender, prev_val = self._history[idx]
+                    self._history[idx] = (
+                        timestamp or prev_ts,
+                        sender or prev_sender,
+                        numeric_value if numeric_value is not None else prev_val,
+                    )
+                    if numeric_value is not None:
+                        updated_val = False
+                        for v_idx, v_hash in enumerate(self._value_hashes):
+                            if v_hash == tx_hash:
+                                self._value_history[v_idx] = numeric_value
+                                updated_val = True
+                                break
+                        if not updated_val:
+                            self._value_history.append(numeric_value)
+                            self._value_hashes.append(tx_hash)
+                    return
+
+        self._history.append((timestamp, sender, numeric_value))
+        self._history_hashes.append(tx_hash)
+
+        if numeric_value is not None:
+            self._value_history.append(numeric_value)
+            self._value_hashes.append(tx_hash)
+
     def reset(self) -> None:
         """Clear rolling history."""
         self._history.clear()
+        self._history_hashes.clear()
         self._value_history.clear()
-    
+        self._value_hashes.clear()
+
     def get_feature_count(self) -> int:
         """Return number of features in the vector."""
         return 6
-    
+
     def get_feature_names(self) -> List[str]:
         """Return names of features in order."""
         return [
@@ -344,5 +350,5 @@ class FeatureExtractor:
             "hour_sin",
             "hour_cos",
             "day_sin",
-            "day_cos"
+            "day_cos",
         ]

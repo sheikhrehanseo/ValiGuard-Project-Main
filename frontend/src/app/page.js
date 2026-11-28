@@ -55,12 +55,13 @@ ChartJS.register(
     Filler
 );
 
-// 4-tier transaction styling with green Normal cue and red/orange/amber threat cues
+// 4-tier transaction styling with green Normal cue, red/orange/amber threat cues, and honest Unscored state
 const SEVERITY_STYLES = {
     critical: { bg: 'bg-red-500/10', border: 'border-red-500/50', text: 'text-red-400', icon: AlertTriangle, label: 'Critical' },
     high: { bg: 'bg-orange-500/10', border: 'border-orange-500/50', text: 'text-orange-400', icon: AlertTriangle, label: 'High' },
     medium: { bg: 'bg-yellow-500/10', border: 'border-yellow-500/50', text: 'text-yellow-400', icon: Activity, label: 'Medium' },
     low: { bg: 'bg-emerald-500/10', border: 'border-emerald-500/50', text: 'text-emerald-400', icon: CheckCircle, label: 'Normal' },
+    unscored: { bg: 'bg-slate-700/60', border: 'border-slate-600', text: 'text-slate-300', icon: Activity, label: 'Unscored' },
 };
 
 const TX_PAGE_SIZE = 15;
@@ -99,18 +100,19 @@ function deriveOnChainTxType(tx) {
     const dst = String(tx.destination_chain || 'QIE').trim();
     const val = Number(tx.value ?? tx.amount ?? 0);
 
-    if (s.includes('oracle')) return 'Oracle Update';
-    if (s.includes('prediction') || s.includes('broq')) return 'Prediction Contract';
-    if (s.includes('qiedex') || s.includes('qidex') || s.includes('liquidity') || s.includes('-lp') || s.includes('swap')) return 'DEX Swap / LP';
-    if (s.includes('token') || s.includes('weth') || s.includes('wbnb') || s.includes('usdt') || s.includes('usdc') || s.includes('wqie') || s.includes('qusd') || s.includes('([a-z0-9]+)')) {
-        if (src.includes('(') && src.includes(')') && !s.includes('contract')) return 'Token Transfer';
-    }
-    if (s.includes('token')) return 'Token Transfer';
-    if (s.includes('native')) return val > 0 ? 'Native Transfer' : 'Smart Contract Call';
-    if (s.includes('contract')) return 'Smart Contract Call';
+    if (s.includes('bridge') || s.startsWith('ibc')) return 'Cross-Chain Bridge';
     if (src in { Ethereum: 1, BSC: 1, Polygon: 1, Avalanche: 1 }) {
         return `${src} → ${dst}`;
     }
+    if (s.includes('approval')) return 'ERC-20 Approval';
+    if (s.includes('oracle')) return 'Oracle Update';
+    if (s.includes('prediction') || s.includes('broq')) return 'Prediction Contract';
+    if (s.includes('qiedex') || s.includes('qidex') || s.includes('liquidity') || s.includes('-lp') || s.includes('swap')) return 'DEX Swap / LP';
+    if (s.includes('erc-20') || s.includes('token') || s.includes('weth') || s.includes('wbnb') || s.includes('usdt') || s.includes('usdc') || s.includes('wqie') || s.includes('qusd')) {
+        return 'Token Transfer';
+    }
+    if (s.includes('native')) return val > 0 ? 'Native Transfer' : 'Smart Contract Call';
+    if (s.includes('contract')) return 'Smart Contract Call';
     return val > 0 ? 'Token Transfer' : 'Smart Contract Call';
 }
 
@@ -122,6 +124,14 @@ function formatTxAmount(value, rawEntry = false, assetSymbol = null) {
     if (num === 0) return `0 ${unit}`;
     if (num < 0.01) return `${num.toFixed(4)} ${unit}`;
     return `${num.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 })} ${unit}`;
+}
+
+function resolveRiskBadgeStyle(tx) {
+    if (tx.model_unavailable || !tx.severity) {
+        return SEVERITY_STYLES.unscored;
+    }
+    const sev = String(tx.severity).toLowerCase();
+    return SEVERITY_STYLES[sev] || SEVERITY_STYLES.unscored;
 }
 
 function generateLast7DaysVolumeHistory() {
@@ -155,7 +165,9 @@ export default function Dashboard() {
 
     const [dataSource, setDataSource] = useState(isDemoModeEnabled ? 'MOCK' : 'REAL');
     const [walletAddress, setWalletAddress] = useState(null);
+    const [isOperator, setIsOperator] = useState(true);
     const [backendStatus, setBackendStatus] = useState('unknown');
+    const [modelLoaded, setModelLoaded] = useState(true);
     const [socketConnected, setSocketConnected] = useState(false);
     const [trafficMetric, setTrafficMetric] = useState('count');
     const [toastAlerts, setToastAlerts] = useState([]);
@@ -197,6 +209,7 @@ export default function Dashboard() {
     const [validatorPage, setValidatorPage] = useState(1);
 
     const [pipelineLatency, setPipelineLatency] = useState(null);
+    const [wsDeliveryLatency, setWsDeliveryLatency] = useState(null);
     const [peakTps, setPeakTps] = useState(null);
     const [, setAgeTick] = useState(Date.now());
 
@@ -244,8 +257,37 @@ export default function Dashboard() {
         if (!address) {
             volumeHistoryLoadedRef.current = false;
             setSocketConnected(false);
+            setIsOperator(dataSource === 'MOCK');
         }
     };
+
+    // Refresh operator authorization flag from /api/v1/auth/me
+    const fetchAuthProfile = useCallback(async () => {
+        if (dataSource === 'MOCK') {
+            setIsOperator(true);
+            return;
+        }
+        const authed = typeof window !== 'undefined' && (!!walletAddress || isAuthenticated());
+        if (!authed) {
+            setIsOperator(false);
+            return;
+        }
+        try {
+            const res = await authedFetch('/api/v1/auth/me');
+            if (res.ok) {
+                const body = await res.json();
+                if (body.success && body.data) {
+                    setIsOperator(body.data.is_operator !== false);
+                }
+            }
+        } catch (err) {
+            console.warn('Auth profile check failed:', err);
+        }
+    }, [dataSource, walletAddress]);
+
+    useEffect(() => {
+        fetchAuthProfile();
+    }, [fetchAuthProfile]);
 
     // Open endpoint node status fetch (public, no auth needed)
     const fetchPublicNodeStatus = useCallback(async () => {
@@ -255,12 +297,17 @@ export default function Dashboard() {
             if (statusRes.ok) {
                 const statusData = await statusRes.json();
                 setBackendStatus('online');
-                if (statusData.success && statusData.data?.node) {
-                    setNodeStatus(prev => ({
-                        ...prev,
-                        height: statusData.data.node.height ?? prev.height,
-                        synced: !!statusData.data.node.healthy
-                    }));
+                if (statusData.success && statusData.data) {
+                    if (typeof statusData.data.model_loaded === 'boolean') {
+                        setModelLoaded(statusData.data.model_loaded);
+                    }
+                    if (statusData.data.node) {
+                        setNodeStatus(prev => ({
+                            ...prev,
+                            height: statusData.data.node.height ?? prev.height,
+                            synced: !!statusData.data.node.healthy
+                        }));
+                    }
                 }
             } else {
                 const healthRes = await fetch(`${API_BASE}/health`).catch(() => null);
@@ -288,6 +335,7 @@ export default function Dashboard() {
                     const mappedTxs = histData.data.transactions.map(tx => {
                         const txHash = tx.tx_hash || tx.transaction_hash || '';
                         const value = tx.value ?? tx.amount;
+                        const unscored = Boolean(tx.model_unavailable || tx.anomaly_score == null);
                         return {
                             hash: txHash ? `${txHash.substring(0, 10)}...` : '—',
                             full_hash: txHash,
@@ -295,7 +343,8 @@ export default function Dashboard() {
                             timestamp: tx.timestamp || tx.created_at,
                             from: tx.sender ? `${tx.sender.substring(0, 10)}...${tx.sender.slice(-4)}` : '—',
                             amt: formatTxAmount(value, tx.raw_entry, tx.asset_symbol),
-                            severity: tx.severity,
+                            severity: unscored ? null : tx.severity,
+                            model_unavailable: unscored,
                             raw_entry: tx.raw_entry,
                             status: tx.status || 'confirmed'
                         };
@@ -480,10 +529,9 @@ export default function Dashboard() {
 
     refreshAlertDataRef.current = () => Promise.all([fetchAnomalyCount(), fetchFilteredAlerts({ silent: true })]);
 
-
     // Handle Single Alert Resolution
     const handleResolveAlert = async (alertId) => {
-        if (!alertId) return;
+        if (!alertId || !isOperator) return;
         if (dataSource === 'MOCK') {
             setLiveAlerts(prev => prev.map(a => (a.id === alertId || a.alert_id === alertId) ? { ...a, is_resolved: true } : a));
             setAlertHistory(prev => prev.map(a => (a.id === alertId || a.alert_id === alertId) ? { ...a, is_resolved: true } : a));
@@ -507,7 +555,7 @@ export default function Dashboard() {
 
     // Handle Multi-Select Bulk Alert Resolution
     const handleBulkResolveAlerts = async () => {
-        if (selectedAlertIds.length === 0) return;
+        if (selectedAlertIds.length === 0 || !isOperator) return;
         const idsToResolve = [...selectedAlertIds];
 
         if (dataSource === 'MOCK') {
@@ -541,6 +589,8 @@ export default function Dashboard() {
 
         if (dataSource === 'MOCK' && isDemoModeEnabled) {
             setBackendStatus('online');
+            setModelLoaded(true);
+            setIsOperator(true);
             setNodeStatus({
                 synced: true,
                 height: 1245032,
@@ -563,10 +613,10 @@ export default function Dashboard() {
             });
             setVolumeHistory(prev => prev.length > 0 ? prev : generateLast7DaysVolumeHistory());
             setBridgeRoutes(prev => prev.length > 0 ? prev : [
-                { chain: 'Ethereum', status: 'active', transactions: 620, volume: 145200.5, flagged: 1 },
-                { chain: 'BSC', status: 'active', transactions: 410, volume: 68400.0, flagged: 0 },
-                { chain: 'Polygon', status: 'active', transactions: 290, volume: 41200.0, flagged: 0 },
-                { chain: 'Avalanche', status: 'active', transactions: 100, volume: 13000.0, flagged: 0 }
+                { chain: 'Ethereum', status: 'active', transactions: 620, volume: 145200.5, flagged: 1, is_verified_bridge: true },
+                { chain: 'BSC', status: 'active', transactions: 410, volume: 68400.0, flagged: 0, is_verified_bridge: true },
+                { chain: 'Polygon', status: 'active', transactions: 290, volume: 41200.0, flagged: 0, is_verified_bridge: true },
+                { chain: 'Avalanche', status: 'active', transactions: 100, volume: 13000.0, flagged: 0, is_verified_bridge: true }
             ]);
             setValidatorStats(prev => prev.total_validators ? prev : {
                 total_validators: 6,
@@ -590,6 +640,7 @@ export default function Dashboard() {
                     anomaly_score: 92.4,
                     model_confidence: 96,
                     reason: '12.4x volume spike vs. baseline; off-hours activity (early morning)',
+                    initial_reason: '12.4x volume spike vs. baseline; off-hours activity (early morning)',
                     message: 'Anomaly score 92.40 (critical): 12.4x volume spike vs. baseline',
                     is_resolved: false,
                     timestamp: new Date(Date.now() - 120000).toISOString()
@@ -602,6 +653,7 @@ export default function Dashboard() {
                     anomaly_score: 74.5,
                     model_confidence: 89,
                     reason: 'unusual transaction frequency (4.2x baseline)',
+                    initial_reason: 'unusual transaction frequency (4.2x baseline)',
                     message: 'Anomaly score 74.50 (high): unusual transaction frequency (4.2x baseline)',
                     is_resolved: false,
                     timestamp: new Date(Date.now() - 360000).toISOString()
@@ -614,6 +666,7 @@ export default function Dashboard() {
                     anomaly_score: 48.0,
                     model_confidence: 78,
                     reason: 'elevated transaction value',
+                    initial_reason: 'elevated transaction value',
                     message: 'Anomaly score 48.00 (medium): elevated transaction value',
                     is_resolved: true,
                     timestamp: new Date(Date.now() - 900000).toISOString()
@@ -630,16 +683,18 @@ export default function Dashboard() {
                     from: 'qie1a48c9...',
                     amt: '125.50 QIE',
                     severity: 'low',
+                    model_unavailable: false,
                     status: 'confirmed'
                 },
                 {
                     hash: '0x8b4c2e1f...',
                     full_hash: '0x8b4c2e1f9a0b1c2d3e4f5a6b7c8d9e0f',
-                    type: 'Token Transfer',
+                    type: 'Cross-Chain Bridge',
                     timestamp: new Date(Date.now() - 4000).toISOString(),
                     from: 'qie17ef02...',
                     amt: '1,420.00 QIE',
                     severity: 'high',
+                    model_unavailable: false,
                     status: 'pending'
                 },
                 {
@@ -650,6 +705,7 @@ export default function Dashboard() {
                     from: 'qie1bc814...',
                     amt: '0 QIE',
                     severity: 'low',
+                    model_unavailable: false,
                     status: 'confirmed'
                 }
             ]);
@@ -657,10 +713,10 @@ export default function Dashboard() {
 
             const mockTxTypes = [
                 'Native Transfer',
+                'Cross-Chain Bridge',
                 'Token Transfer',
                 'Oracle Update',
                 'DEX Swap / LP',
-                'Prediction Contract',
                 'Smart Contract Call'
             ];
 
@@ -682,6 +738,7 @@ export default function Dashboard() {
                     from: `qie1${Math.random().toString(36).substring(2, 7)}...`,
                     amt: amtNum === 0 ? '0 QIE' : `${amtNum.toFixed(2)} QIE`,
                     severity: mockSev,
+                    model_unavailable: false,
                     status: mockStatus
                 };
                 setTransactions(prev => {
@@ -708,6 +765,9 @@ export default function Dashboard() {
                         ...prev,
                         anomalies24h: (prev.anomalies24h || 0) + 1
                     }));
+                    const reason = mockSev === 'critical'
+                        ? 'Volume spike detected vs baseline'
+                        : 'Unusual frequency pattern (3.8x baseline)';
                     const newAlert = {
                         id: Date.now(),
                         alert_id: Date.now(),
@@ -715,8 +775,9 @@ export default function Dashboard() {
                         severity: mockSev,
                         anomaly_score: mockSev === 'critical' ? +(88 + Math.random() * 10).toFixed(1) : +(70 + Math.random() * 15).toFixed(1),
                         model_confidence: Math.floor(88 + Math.random() * 10),
-                        reason: mockSev === 'critical' ? 'Volume spike detected vs baseline' : 'Unusual frequency pattern (3.8x baseline)',
-                        message: `Anomaly score (${mockSev}): ${mockSev === 'critical' ? 'Volume spike detected vs baseline' : 'Unusual frequency pattern'}`,
+                        reason,
+                        initial_reason: reason,
+                        message: `Anomaly score (${mockSev}): ${reason}`,
                         is_resolved: false,
                         timestamp: new Date().toISOString()
                     };
@@ -737,6 +798,7 @@ export default function Dashboard() {
                 });
 
                 setPipelineLatency(40 + Math.floor(Math.random() * 6));
+                setWsDeliveryLatency(8 + Math.floor(Math.random() * 12));
 
                 setBridgeRoutes(prev => {
                     if (!prev || prev.length === 0) return prev;
@@ -816,6 +878,11 @@ export default function Dashboard() {
 
         socket.on('new_transaction', (tx) => {
             scheduleAlertRefresh();
+            if (tx.emitted_at_ms != null) {
+                const deliveryMs = Math.max(0, Date.now() - Number(tx.emitted_at_ms));
+                setWsDeliveryLatency(deliveryMs);
+            }
+            const unscored = Boolean(tx.model_unavailable || tx.anomaly_score == null);
             const incomingRow = {
                 hash: tx.tx_hash ? `${tx.tx_hash.substring(0, 10)}...` : '—',
                 full_hash: tx.tx_hash,
@@ -823,32 +890,35 @@ export default function Dashboard() {
                 timestamp: tx.timestamp || tx.created_at,
                 from: tx.sender ? `${tx.sender.substring(0, 10)}...${tx.sender.slice(-4)}` : '—',
                 amt: formatTxAmount(tx.value, tx.raw_entry, tx.asset_symbol),
-                severity: tx.severity,
+                severity: unscored ? null : tx.severity,
+                model_unavailable: unscored,
                 raw_entry: tx.raw_entry,
                 status: tx.status || 'confirmed',
             };
 
             if (!tx.is_update) setTxTotal(prev => prev + 1);
             setTransactions(prev => {
-                // Only prepend live WebSocket transactions when viewing Page 1
                 if (txPageRef.current !== 1) return prev;
                 const filtered = prev.filter(item => item.full_hash !== incomingRow.full_hash);
                 return [incomingRow, ...filtered].slice(0, TX_PAGE_SIZE);
             });
 
-            const sev = (tx.severity || 'low').toLowerCase();
             const valNum = tx.asset_symbol === 'QIE' && !tx.asset_address ? (parseFloat(tx.value) || 0) : 0;
 
             setDailyStats(prev => {
                 if (!prev || tx.is_update) return prev;
                 const counts = prev.severity_counts || { low: 0, medium: 0, high: 0, critical: 0 };
+                const nextCounts = { ...counts };
+                if (!unscored && tx.severity) {
+                    const sev = String(tx.severity).toLowerCase();
+                    if (sev in nextCounts) {
+                        nextCounts[sev] = (nextCounts[sev] || 0) + 1;
+                    }
+                }
                 return {
                     ...prev,
                     total_transactions: (prev.total_transactions || 0) + 1,
-                    severity_counts: {
-                        ...counts,
-                        [sev]: (counts[sev] || 0) + 1
-                    }
+                    severity_counts: nextCounts
                 };
             });
 
@@ -864,23 +934,30 @@ export default function Dashboard() {
                 return updated;
             });
 
-            setPipelineLatency(tx.inference_latency_ms ?? null);
+            if (tx.inference_latency_ms != null) {
+                setPipelineLatency(tx.inference_latency_ms);
+            }
         });
 
         socket.on('new_anomaly', (anomaly) => {
             scheduleAlertRefresh();
             setTransactions(prev => prev.map(tx => (
                 tx.full_hash === anomaly.tx_hash
-                    ? { ...tx, severity: anomaly.severity }
+                    ? { ...tx, severity: anomaly.severity, model_unavailable: false }
                     : tx
             )));
         });
 
         socket.on('new_alert', (alert) => {
+            if (alert.emitted_at_ms != null) {
+                const deliveryMs = Math.max(0, Date.now() - Number(alert.emitted_at_ms));
+                setWsDeliveryLatency(deliveryMs);
+            }
             const incoming = {
                 ...alert,
                 id: alert.id ?? alert.alert_id,
                 alert_id: alert.alert_id ?? alert.id,
+                initial_reason: alert.initial_reason || alert.reason || alert.message,
                 timestamp: alert.timestamp || alert.created_at,
             };
             setLiveAlerts(prev => [incoming, ...prev.filter(item => item.alert_id !== incoming.alert_id)].slice(0, 20));
@@ -1171,6 +1248,14 @@ export default function Dashboard() {
                             </div>
                         )}
 
+                        {/* ML Model Unavailable Warning Banner */}
+                        {backendStatus === 'online' && !modelLoaded && dataSource === 'REAL' && (
+                            <div className="bg-amber-500/10 border border-amber-500/30 text-amber-300 px-4 py-3 rounded-xl flex items-center gap-2 text-sm">
+                                <AlertTriangle className="w-4 h-4 shrink-0" />
+                                <span>ML anomaly model is unavailable — incoming transactions are persisted as Unscored until a trained model is loaded.</span>
+                            </div>
+                        )}
+
                         {/* Header Section */}
                         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
                             <div>
@@ -1179,24 +1264,22 @@ export default function Dashboard() {
                             </div>
                             <div className="text-right hidden md:block">
                                 <div className="text-sm text-slate-500">Pipeline status</div>
-                                <div className={`font-mono text-sm flex items-center gap-1.5 justify-end ${
-                                    dataSource === 'MOCK'
+                                <div className={`font-mono text-sm flex items-center gap-1.5 justify-end ${dataSource === 'MOCK'
                                         ? 'text-blue-400'
                                         : backendStatus === 'offline'
                                             ? 'text-red-400'
                                             : socketConnected
                                                 ? 'text-emerald-400'
                                                 : 'text-amber-400'
-                                }`}>
-                                    <span className={`w-1.5 h-1.5 rounded-full ${
-                                        dataSource === 'MOCK'
+                                    }`}>
+                                    <span className={`w-1.5 h-1.5 rounded-full ${dataSource === 'MOCK'
                                             ? 'bg-blue-400'
                                             : backendStatus === 'offline'
                                                 ? 'bg-red-400'
                                                 : socketConnected
                                                     ? 'bg-emerald-400 animate-pulse'
                                                     : 'bg-amber-400'
-                                    }`}></span>
+                                        }`}></span>
                                     {dataSource === 'MOCK'
                                         ? 'Demo feed active'
                                         : backendStatus === 'offline'
@@ -1412,13 +1495,18 @@ export default function Dashboard() {
                                                                             <span className="text-[11px] text-slate-400">{formatTimeAgo(alert.timestamp || alert.created_at)}</span>
                                                                         </div>
                                                                         <p className="text-xs text-slate-200 truncate">{alert.reason || alert.message || 'ML anomaly detected'}</p>
+                                                                        {alert.initial_reason && alert.initial_reason !== alert.reason && (
+                                                                            <p className="text-[11px] text-slate-400 truncate italic">
+                                                                                Original trigger: {alert.initial_reason}
+                                                                            </p>
+                                                                        )}
                                                                         <div className="text-[11px] text-slate-400 font-mono">
                                                                             Score: {alert.anomaly_score != null ? Number(alert.anomaly_score).toFixed(1) : '—'}
                                                                             {alert.model_confidence != null ? ` • Confidence: ${alert.model_confidence}%` : ''}
                                                                         </div>
                                                                     </div>
                                                                 </div>
-                                                                {alertId && !alert.is_resolved && (
+                                                                {alertId && !alert.is_resolved && isOperator && (
                                                                     <button
                                                                         type="button"
                                                                         onClick={() => handleResolveAlert(alertId)}
@@ -1524,8 +1612,7 @@ export default function Dashboard() {
                                                         </tr>
                                                     ) : (
                                                         transactions.slice(0, 6).map((tx, idx) => {
-                                                            const sev = (tx.severity || 'low').toLowerCase();
-                                                            const style = SEVERITY_STYLES[sev] || SEVERITY_STYLES.low;
+                                                            const style = resolveRiskBadgeStyle(tx);
                                                             return (
                                                                 <tr key={tx.full_hash || idx} className="hover:bg-slate-700/30 transition-colors">
                                                                     <td className="p-3.5 font-mono text-xs text-blue-400" title={tx.full_hash}>{tx.hash}</td>
@@ -1588,50 +1675,51 @@ export default function Dashboard() {
                                                         </td>
                                                     </tr>
                                                 ) : (
-                                                    displayedTransactions.map((tx, i) => (
-                                                        <tr key={tx.full_hash || i} className="hover:bg-slate-700/30 transition-colors">
-                                                            <td className="p-4 font-mono text-blue-400" title={tx.full_hash}>{tx.hash}</td>
-                                                            <td className="p-4">
-                                                                <span className="px-2.5 py-1 rounded-md bg-slate-700/80 border border-slate-600/50 text-xs font-medium text-slate-200">
-                                                                    {tx.type}
-                                                                </span>
-                                                            </td>
-                                                            <td className="p-4 text-slate-400 font-mono text-xs">{formatTimeAgo(tx.timestamp)}</td>
-                                                            <td className="p-4 font-mono text-slate-400 text-xs">{tx.from}</td>
-                                                            <td className="p-4 font-medium font-mono text-sm">{tx.amt}</td>
-                                                            <td className="p-4">
-                                                                <div className="flex items-center gap-1.5">
-                                                                    {tx.raw_entry && (
-                                                                        <span className="px-2 py-0.5 rounded bg-slate-700 text-slate-300 border border-slate-600 text-xs font-semibold">
-                                                                            RAW
-                                                                        </span>
-                                                                    )}
-                                                                    {tx.status === 'pending' && (
-                                                                        <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-400 border border-amber-500/30 text-xs font-semibold animate-pulse">
-                                                                            PENDING
-                                                                        </span>
-                                                                    )}
-                                                                    {tx.status === 'failed' && (
-                                                                        <span className="px-2 py-0.5 rounded bg-red-500/20 text-red-400 border border-red-500/30 text-xs font-semibold">
-                                                                            FAILED
-                                                                        </span>
-                                                                    )}
-                                                                    {!tx.raw_entry && tx.status !== 'pending' && tx.status !== 'failed' && (
-                                                                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-xs font-semibold">
-                                                                            CONFIRMED
-                                                                        </span>
-                                                                    )}
-                                                                </div>
-                                                            </td>
-                                                            <td className="p-4">
-                                                                {tx.severity ? (
-                                                                    <span className={`px-2 py-1 rounded text-xs font-semibold ${SEVERITY_STYLES[tx.severity]?.bg || 'bg-slate-700'} ${SEVERITY_STYLES[tx.severity]?.text || 'text-slate-300'}`}>
-                                                                        {SEVERITY_STYLES[tx.severity]?.label || tx.severity}
+                                                    displayedTransactions.map((tx, i) => {
+                                                        const style = resolveRiskBadgeStyle(tx);
+                                                        return (
+                                                            <tr key={tx.full_hash || i} className="hover:bg-slate-700/30 transition-colors">
+                                                                <td className="p-4 font-mono text-blue-400" title={tx.full_hash}>{tx.hash}</td>
+                                                                <td className="p-4">
+                                                                    <span className="px-2.5 py-1 rounded-md bg-slate-700/80 border border-slate-600/50 text-xs font-medium text-slate-200">
+                                                                        {tx.type}
                                                                     </span>
-                                                                ) : <span className="text-slate-500">—</span>}
-                                                            </td>
-                                                        </tr>
-                                                    ))
+                                                                </td>
+                                                                <td className="p-4 text-slate-400 font-mono text-xs">{formatTimeAgo(tx.timestamp)}</td>
+                                                                <td className="p-4 font-mono text-slate-400 text-xs">{tx.from}</td>
+                                                                <td className="p-4 font-medium font-mono text-sm">{tx.amt}</td>
+                                                                <td className="p-4">
+                                                                    <div className="flex items-center gap-1.5">
+                                                                        {tx.raw_entry && (
+                                                                            <span className="px-2 py-0.5 rounded bg-slate-700 text-slate-300 border border-slate-600 text-xs font-semibold">
+                                                                                RAW
+                                                                            </span>
+                                                                        )}
+                                                                        {tx.status === 'pending' && (
+                                                                            <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-400 border border-amber-500/30 text-xs font-semibold animate-pulse">
+                                                                                PENDING
+                                                                            </span>
+                                                                        )}
+                                                                        {tx.status === 'failed' && (
+                                                                            <span className="px-2 py-0.5 rounded bg-red-500/20 text-red-400 border border-red-500/30 text-xs font-semibold">
+                                                                                FAILED
+                                                                            </span>
+                                                                        )}
+                                                                        {!tx.raw_entry && tx.status !== 'pending' && tx.status !== 'failed' && (
+                                                                            <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-xs font-semibold">
+                                                                                CONFIRMED
+                                                                            </span>
+                                                                        )}
+                                                                    </div>
+                                                                </td>
+                                                                <td className="p-4">
+                                                                    <span className={`px-2 py-1 rounded text-xs font-semibold ${style.bg} ${style.text} border ${style.border}`}>
+                                                                        {style.label}
+                                                                    </span>
+                                                                </td>
+                                                            </tr>
+                                                        );
+                                                    })
                                                 )}
                                             </tbody>
                                         </table>
@@ -1843,9 +1931,14 @@ export default function Dashboard() {
                                             <div className="flex items-center gap-2">
                                                 <Filter className="w-4 h-4 text-blue-400" />
                                                 <h3 className="font-semibold text-white text-base">Alert History Audit Filters</h3>
+                                                {isAuthed && !isOperator && (
+                                                    <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] text-slate-400 uppercase font-mono">
+                                                        Read-Only Session
+                                                    </span>
+                                                )}
                                             </div>
                                             <div className="flex items-center gap-3">
-                                                {unresolvedDisplayedIds.length > 0 && (
+                                                {isOperator && unresolvedDisplayedIds.length > 0 && (
                                                     <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
                                                         <input
                                                             type="checkbox"
@@ -1856,7 +1949,7 @@ export default function Dashboard() {
                                                         Select All Unresolved ({unresolvedDisplayedIds.length})
                                                     </label>
                                                 )}
-                                                {selectedAlertIds.length > 0 && (
+                                                {isOperator && selectedAlertIds.length > 0 && (
                                                     <button
                                                         onClick={handleBulkResolveAlerts}
                                                         className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5 shadow"
@@ -1991,7 +2084,7 @@ export default function Dashboard() {
                                                         className={`${style.bg} ${style.border} border p-5 rounded-2xl flex flex-col md:flex-row md:items-center justify-between gap-4 transition-all`}
                                                     >
                                                         <div className="flex items-start gap-4">
-                                                            {alertId && !isResolved && (
+                                                            {isOperator && alertId && !isResolved && (
                                                                 <input
                                                                     type="checkbox"
                                                                     checked={isSelected}
@@ -2023,6 +2116,11 @@ export default function Dashboard() {
                                                                 {alert.reason && alert.reason !== alert.message && (
                                                                     <p className="text-xs text-slate-400 mt-1 italic">
                                                                         Reasoning: {alert.reason}
+                                                                    </p>
+                                                                )}
+                                                                {alert.initial_reason && alert.initial_reason !== alert.reason && (
+                                                                    <p className="text-xs text-slate-400 mt-0.5 italic">
+                                                                        Original trigger: {alert.initial_reason}
                                                                     </p>
                                                                 )}
 
@@ -2059,7 +2157,7 @@ export default function Dashboard() {
                                                             </div>
                                                         </div>
 
-                                                        {alertId && !isResolved && (
+                                                        {isOperator && alertId && !isResolved && (
                                                             <div className="md:self-center shrink-0">
                                                                 <button
                                                                     onClick={() => handleResolveAlert(alertId)}
@@ -2104,11 +2202,13 @@ export default function Dashboard() {
                                         </div>
 
                                         <div className="bg-slate-800 p-6 rounded-2xl border border-slate-700">
-                                            <div className="text-slate-400 text-sm mb-1">ML Detection Latency</div>
+                                            <div className="text-slate-400 text-sm mb-1">ML & Push Latency</div>
                                             <div className="text-3xl font-bold text-emerald-400 font-mono">
                                                 {pipelineLatency == null ? 'Unavailable' : `${pipelineLatency} ms`}
                                             </div>
-                                            <div className="text-xs text-slate-500 mt-2">Measured inference time; target below 100ms</div>
+                                            <div className="text-xs text-slate-500 mt-2">
+                                                ML inference (&lt;100ms target) • WebSocket push: {wsDeliveryLatency == null ? '—' : `${wsDeliveryLatency} ms`}
+                                            </div>
                                         </div>
 
                                         <div className="bg-slate-800 p-6 rounded-2xl border border-slate-700">
@@ -2246,7 +2346,7 @@ export default function Dashboard() {
                                             <div>
                                                 <h3 className="text-lg font-bold text-white">Cross-Chain Bridge Routes</h3>
                                                 <p className="text-xs text-slate-400 mt-0.5">
-                                                    Showing {displayedBridgeRoutes.length} of {bridgeRoutes.length} active routes (Page {bridgePage} of {totalBridgePages})
+                                                    Showing {displayedBridgeRoutes.length} of {bridgeRoutes.length} routes (Page {bridgePage} of {totalBridgePages})
                                                 </p>
                                             </div>
                                             <span className="text-xs text-slate-400 font-mono">Bridge & Contract Telemetry</span>
@@ -2267,7 +2367,12 @@ export default function Dashboard() {
                                                             <div className="flex items-center gap-3">
                                                                 <div className={`w-3 h-3 rounded-full ${['bg-blue-500', 'bg-yellow-500', 'bg-purple-500', 'bg-emerald-500', 'bg-red-500'][i % 5]}`}></div>
                                                                 <div>
-                                                                    <span className="text-slate-200 font-medium">{route.chain}</span>
+                                                                    <div className="flex items-center gap-2">
+                                                                        <span className="text-slate-200 font-medium">{route.chain}</span>
+                                                                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${route.is_verified_bridge ? 'bg-blue-500/15 text-blue-300 border border-blue-500/30' : 'bg-slate-700/70 text-slate-400 border border-slate-600/60'}`}>
+                                                                            {route.is_verified_bridge ? 'Verified Bridge' : 'Chain Activity'}
+                                                                        </span>
+                                                                    </div>
                                                                     <div className="text-xs text-slate-500">
                                                                         {route.transactions ?? 0} txs • {Number(route.volume || 0).toLocaleString()} QIE volume{(route.asset_volumes || []).filter(asset => asset.address || asset.symbol !== 'QIE').map(asset => ` • ${Number(asset.volume).toLocaleString()} ${asset.symbol || 'unknown asset'}`).join('')}
                                                                         {route.flagged > 0 ? ` • ${route.flagged} flagged` : ''}
@@ -2333,6 +2438,12 @@ export default function Dashboard() {
                                                         {isAuthed ? 'JWT Authenticated (UC-01)' : 'Unauthenticated'}
                                                     </span>
                                                 </div>
+                                                <div className="flex justify-between text-sm">
+                                                    <span className="text-slate-400">Operator Privileges</span>
+                                                    <span className={isOperator ? 'text-emerald-400 font-medium' : 'text-amber-400 font-medium'}>
+                                                        {isOperator ? 'Alert Resolution Enabled' : 'Read-Only'}
+                                                    </span>
+                                                </div>
                                             </div>
                                         </div>
                                     </div>
@@ -2381,7 +2492,7 @@ export default function Dashboard() {
                                             >
                                                 Inspect
                                             </button>
-                                            {alertId && !toast.is_resolved && (
+                                            {isOperator && alertId && !toast.is_resolved && (
                                                 <button
                                                     type="button"
                                                     onClick={() => handleResolveAlert(alertId)}

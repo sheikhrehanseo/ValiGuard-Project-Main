@@ -7,10 +7,10 @@ Flow (matches the Phase 1 documentation sequence diagram, section 4.10):
        -> {nonce, message, expires_in}
 2. Wallet signs `message` with personal_sign (MetaMask / ethers.js).
 3. POST /api/v1/auth/verify  {address, nonce, signature}
-       -> backend re-builds the signed message server-side, recovers the
+       -> backend verifies the signed message stored server-side, recovers the
           signer from the signature, consumes the nonce, issues a JWT.
-       -> {token, token_type, expires_in, address}
-4. GET /api/v1/auth/me (Bearer token) -> authenticated identity.
+       -> {token, token_type, expires_in, address, is_operator}
+4. GET /api/v1/auth/me (Bearer token) -> authenticated identity + operator flag.
 """
 
 import logging
@@ -25,6 +25,7 @@ from auth.jwt_auth import (
     create_token,
     decode_token,
     extract_bearer_token,
+    is_operator_address,
 )
 from auth.nonce_store import NonceStore, build_sign_message
 
@@ -103,13 +104,15 @@ def register_auth_routes(app):
             return _error("Signature verification failed", "SIGNATURE_INVALID", 401)
 
         token = create_token(address)
+        normalized_address = address.lower()
         return jsonify({
             "success": True,
             "data": {
                 "token": token,
                 "token_type": "Bearer",
                 "expires_in": JWT_TTL_SECONDS,
-                "address": address.lower(),
+                "address": normalized_address,
+                "is_operator": is_operator_address(normalized_address),
             },
         }), 200
 
@@ -119,9 +122,14 @@ def register_auth_routes(app):
         payload = decode_token(token) if token else None
         if payload is None:
             return _error("Invalid or expired token", "AUTH_INVALID_TOKEN", 401)
+        address = payload.get("sub")
         return jsonify({
             "success": True,
-            "data": {"address": payload.get("sub"), "expires_at": payload.get("exp")},
+            "data": {
+                "address": address,
+                "expires_at": payload.get("exp"),
+                "is_operator": is_operator_address(address),
+            },
         }), 200
 
     return app

@@ -8,27 +8,26 @@ Complete setup automation for QIE validator nodes including:
 - Binary download and installation
 - Node configuration
 - Genesis initialization
-- Docker support
+- Docker auto-initializing container support
 - Monitoring and health checks
 
 Reference: https://docs.qie.digital/how-to-become-a-validator-on-qie-v3/2.-install-qie-node
 """
 
-import os
-import sys
 import json
+import logging
+import os
+from pathlib import Path
+import platform
 import re
 import shutil
-import platform
 import subprocess
-import logging
-import requests
-import tarfile
-import zipfile
-from pathlib import Path
-from typing import Dict, Optional, Any, List, Tuple
+import sys
 from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
+
 import psutil
+import requests
 
 try:
     from qie_node_manager import QIENodeManager
@@ -50,7 +49,7 @@ class SystemRequirements:
     min_ram_gb: int = 4
     min_disk_gb: int = 100
     supported_os: List[str] = None
-    
+
     def __post_init__(self):
         if self.supported_os is None:
             self.supported_os = ['Linux', 'Darwin', 'Windows']
@@ -61,37 +60,37 @@ class NodeConfig:
     """QIE Node configuration"""
     moniker: str = field(default_factory=lambda: os.getenv("QIE_MONIKER", "valiguard-ai-validator"))
     chain_id: str = field(default_factory=lambda: os.getenv("QIE_CHAIN_ID", "qie_1990-1"))
-    
+
     # Network ports
     rpc_port: int = 26657
     p2p_port: int = 26656
     grpc_port: int = 9090
     api_port: int = 1317
-    
+
     # Endpoints
     rpc_endpoint: str = field(default_factory=lambda: os.getenv("QIE_RPC_URL", "http://localhost:26657"))
     api_endpoint: str = field(default_factory=lambda: os.getenv("QIE_COSMOS_REST_URL", "http://localhost:1317"))
     evm_rpc_endpoint: str = field(default_factory=lambda: os.getenv("QIE_EVM_RPC_URL", "http://localhost:8545"))
-    
+
     # Directories
     qie_home: str = None
     config_dir: str = None
     data_dir: str = None
     logs_dir: str = None
-    
+
     # Binary paths
     qied_binary: str = None
-    
+
     # Network settings
     enable_cors: bool = True
     log_level: str = "info"
     minimum_gas_prices: str = "10000000000aqie"
-    
+
     # Peers, seeds and genesis
     persistent_peers: str = field(default_factory=lambda: os.getenv("QIE_PERSISTENT_PEERS", ""))
     seeds: str = field(default_factory=lambda: os.getenv("QIE_SEEDS", ""))
     genesis_url: str = field(default_factory=lambda: os.getenv("QIE_GENESIS_URL", ""))
-    
+
     def __post_init__(self):
         if self.qie_home is None:
             self.qie_home = os.path.expanduser(os.getenv("QIE_HOME", "~/.qieMainnetNode"))
@@ -109,18 +108,13 @@ class NodeConfig:
 
 class QIESetupManager:
     """Manager for QIE node setup and configuration"""
-    
+
     def __init__(self, config: Optional[NodeConfig] = None):
-        """
-        Initialize setup manager
-        
-        Args:
-            config: Node configuration (uses defaults if None)
-        """
         self.config = config or NodeConfig()
         self.requirements = SystemRequirements()
         self.system_info = self._get_system_info()
-        
+        self.last_setup_report: Dict[str, Any] = {}
+
     def _get_disk_target(self) -> str:
         """Resolve an existing drive or mount path for psutil.disk_usage()."""
         candidate = os.path.abspath(self.config.qie_home or os.getcwd())
@@ -146,45 +140,36 @@ class QIESetupManager:
             'available_ram_gb': round(psutil.virtual_memory().available / (1024**3), 2),
             'total_disk_gb': round(disk.total / (1024**3), 2),
             'free_disk_gb': round(disk.free / (1024**3), 2),
-            'python_version': sys.version.split()[0]
+            'python_version': sys.version.split()[0],
         }
-    
+
     def validate_system_requirements(self) -> Tuple[bool, List[str]]:
-        """
-        Validate system meets minimum requirements
-        
-        Returns:
-            Tuple of (is_valid, list_of_issues)
-        """
+        """Validate system meets minimum requirements."""
         issues = []
-        
-        # Check OS
+
         if self.system_info['os'] not in self.requirements.supported_os:
             issues.append(f"❌ Unsupported OS: {self.system_info['os']}")
-        
-        # Check CPU cores
+
         if self.system_info['cpu_cores'] < self.requirements.min_cpu_cores:
             issues.append(
                 f"❌ Insufficient CPU cores: {self.system_info['cpu_cores']} "
                 f"(minimum: {self.requirements.min_cpu_cores})"
             )
-        
-        # Check RAM
+
         if self.system_info['total_ram_gb'] < self.requirements.min_ram_gb:
             issues.append(
                 f"❌ Insufficient RAM: {self.system_info['total_ram_gb']}GB "
                 f"(minimum: {self.requirements.min_ram_gb}GB)"
             )
-        
-        # Check disk space
+
         if self.system_info['free_disk_gb'] < self.requirements.min_disk_gb:
             issues.append(
                 f"❌ Insufficient disk space: {self.system_info['free_disk_gb']}GB "
                 f"(minimum: {self.requirements.min_disk_gb}GB)"
             )
-        
+
         is_valid = len(issues) == 0
-        
+
         if is_valid:
             logger.info("✅ System requirements validated successfully")
             self._print_system_info()
@@ -192,14 +177,14 @@ class QIESetupManager:
             logger.error("❌ System requirements validation failed")
             for issue in issues:
                 logger.error(issue)
-        
+
         return is_valid, issues
-    
+
     def _print_system_info(self):
         """Print system information"""
-        print("\n" + "="*60)
+        print("\n" + "=" * 60)
         print("📊 System Information")
-        print("="*60)
+        print("=" * 60)
         print(f"OS:              {self.system_info['os']} ({self.system_info['machine']})")
         print(f"CPU Cores:       {self.system_info['cpu_cores']}")
         print(f"Total RAM:       {self.system_info['total_ram_gb']} GB")
@@ -207,37 +192,20 @@ class QIESetupManager:
         print(f"Total Disk:      {self.system_info['total_disk_gb']} GB")
         print(f"Free Disk:       {self.system_info['free_disk_gb']} GB")
         print(f"Python:          {self.system_info['python_version']}")
-        print("="*60 + "\n")
-    
+        print("=" * 60 + "\n")
+
     def download_qie_binary(self, force: bool = False) -> bool:
-        """
-        Download QIE binary from official repository
-        
-        Args:
-            force: Force download even if binary exists
-            
-        Returns:
-            True if successful
-        """
+        """Download QIE binary from official repository."""
         try:
             qie_dir = os.path.dirname(self.config.qied_binary)
-            
-            # Check if already exists
+
             if os.path.exists(self.config.qied_binary) and not force:
                 logger.info(f"✅ QIE binary already exists at {self.config.qied_binary}")
                 return True
-            
-            # Create directory
+
             os.makedirs(qie_dir, exist_ok=True)
-            
-            # Determine download URL based on OS
             os_type = self.system_info['os']
-            machine = self.system_info['machine']
-            
-            # Official QIE releases ship a single Linux ELF binary named
-            # `qied` per release — there are no Windows/macOS assets and no
-            # published checksums (verified 2026-09 against
-            # https://github.com/qieadmin/qiev3-mainnet, per docs.qie.digital).
+
             release_tag = os.getenv("QIE_RELEASE_TAG", "QIE-Mainnet-V6")
             download_url = (
                 f"https://github.com/qieadmin/qiev3-mainnet/"
@@ -247,17 +215,15 @@ class QIESetupManager:
             if os_type != 'Linux':
                 logger.error(
                     f"❌ QIE node binaries are Linux-only (no release asset for {os_type}). "
-                    "Run the node inside WSL or a Linux VM — see https://docs.qie.digital"
+                    "Run the node via Docker, WSL, or a Linux host — see https://docs.qie.digital"
                 )
                 return False
 
-            # Confirm the asset exists before downloading 130+ MB
             if not self._verify_release_asset(download_url):
                 return False
 
             logger.info(f"📥 Downloading QIE binary from {download_url}...")
 
-            # Download binary
             response = requests.get(download_url, stream=True, timeout=300)
             response.raise_for_status()
 
@@ -265,20 +231,17 @@ class QIESetupManager:
                 for chunk in response.iter_content(chunk_size=8192):
                     f.write(chunk)
 
-            # No official checksums are published; validate the file is a
-            # real ELF binary and not an HTML error page from a bad URL.
             if not self._validate_binary_file(self.config.qied_binary):
                 os.remove(self.config.qied_binary)
                 logger.error("❌ Downloaded file is not a valid qied binary")
                 return False
-            
-            # Make executable (Unix-like systems)
+
             if os_type in ['Linux', 'Darwin']:
                 os.chmod(self.config.qied_binary, 0o755)
-            
+
             logger.info(f"✅ QIE binary downloaded to {self.config.qied_binary}")
             return True
-            
+
         except Exception as e:
             logger.error(f"❌ Failed to download QIE binary: {e}")
             return False
@@ -304,7 +267,7 @@ class QIESetupManager:
     def _validate_binary_file(self, path: str) -> bool:
         """Validate the downloaded qied file is a real ELF binary."""
         try:
-            min_size = 10 * 1024 * 1024  # releases are ~130MB; anything smaller is wrong
+            min_size = 10 * 1024 * 1024
             if os.path.getsize(path) < min_size:
                 logger.error(f"❌ Downloaded file too small to be qied ({os.path.getsize(path)} bytes)")
                 return False
@@ -317,133 +280,114 @@ class QIESetupManager:
         except OSError as e:
             logger.error(f"❌ Could not validate downloaded binary: {e}")
             return False
-    
+
     def install_qie_node(self) -> bool:
-        """
-        Install and setup QIE node
-        
-        Returns:
-            True if successful
-        """
+        """Install and setup QIE node."""
         try:
             logger.info("🚀 Installing QIE node...")
-            
-            # Validate binary exists
+
             if not os.path.exists(self.config.qied_binary):
                 logger.error(f"❌ QIE binary not found at {self.config.qied_binary}")
                 return False
-            
-            # Validate binary
+
             result = subprocess.run(
                 [self.config.qied_binary, 'version'],
                 capture_output=True,
                 text=True,
-                timeout=10
+                timeout=10,
             )
-            
+
             if result.returncode != 0:
                 logger.error("❌ QIE binary validation failed")
                 return False
-            
+
             version = result.stdout.strip()
             logger.info(f"✅ QIE binary validated: {version}")
-            
-            # Create directories
-            for directory in [self.config.qie_home, self.config.config_dir, 
-                            self.config.data_dir, self.config.logs_dir]:
+
+            for directory in [
+                self.config.qie_home,
+                self.config.config_dir,
+                self.config.data_dir,
+                self.config.logs_dir,
+            ]:
                 os.makedirs(directory, exist_ok=True)
                 logger.info(f"📁 Created directory: {directory}")
-            
+
             logger.info("✅ QIE node installation completed")
             return True
-            
+
         except Exception as e:
             logger.error(f"❌ Failed to install QIE node: {e}")
             return False
-    
+
     def create_node_config(self) -> bool:
-        """
-        Generate node configuration file
-        
-        Returns:
-            True if successful
-        """
+        """Generate node configuration file."""
         try:
             logger.info("⚙️  Creating node configuration...")
-            
+
             config_file = os.path.join(self.config.config_dir, 'config.toml')
             app_config_file = os.path.join(self.config.config_dir, 'app.toml')
-            
-            # Check if already initialized
+
             if os.path.exists(config_file):
                 logger.info(f"✅ Configuration already exists at {config_file}")
                 return True
-            
-            # Initialize node
+
             result = subprocess.run(
                 [
                     self.config.qied_binary,
                     'init',
                     self.config.moniker,
                     '--chain-id', self.config.chain_id,
-                    '--home', self.config.qie_home
+                    '--home', self.config.qie_home,
                 ],
                 capture_output=True,
                 text=True,
-                timeout=30
+                timeout=30,
             )
-            
+
             if result.returncode != 0:
                 logger.error(f"❌ Node initialization failed: {result.stderr}")
                 return False
-            
+
             logger.info(f"✅ Node initialized with moniker: {self.config.moniker}")
-            
-            # Modify config.toml
+
             self._update_config_toml(config_file)
-            
-            # Modify app.toml
             self._update_app_toml(app_config_file)
-            
+
             logger.info("✅ Node configuration created successfully")
             return True
-            
+
         except Exception as e:
             logger.error(f"❌ Failed to create node configuration: {e}")
             return False
-    
+
     def _update_config_toml(self, config_file: str):
         """Update config.toml with custom settings"""
         try:
             with open(config_file, 'r') as f:
                 config_content = f.read()
-            
-            # Update RPC settings
+
             config_content = config_content.replace(
                 'laddr = "tcp://127.0.0.1:26657"',
                 f'laddr = "tcp://0.0.0.0:{self.config.rpc_port}"'
             )
-            
-            # Update P2P settings
+
             config_content = config_content.replace(
                 'laddr = "tcp://0.0.0.0:26656"',
                 f'laddr = "tcp://0.0.0.0:{self.config.p2p_port}"'
             )
-            
-            # Enable CORS
+
             if self.config.enable_cors:
                 config_content = config_content.replace(
                     'cors_allowed_origins = []',
                     'cors_allowed_origins = ["*"]'
                 )
-            
-            # Set log level
+
             config_content = config_content.replace(
                 'log_level = "info"',
                 f'log_level = "{self.config.log_level}"'
             )
-            
-            # Set persistent peers if provided
+
             if self.config.persistent_peers:
                 if 'persistent_peers = ""' in config_content:
                     config_content = config_content.replace(
@@ -459,7 +403,6 @@ class QIESetupManager:
                         flags=re.MULTILINE,
                     )
 
-            # Set seeds if provided
             if self.config.seeds:
                 if 'seeds = ""' in config_content:
                     config_content = config_content.replace(
@@ -474,40 +417,37 @@ class QIESetupManager:
                         count=1,
                         flags=re.MULTILINE,
                     )
-            
+
             with open(config_file, 'w') as f:
                 f.write(config_content)
-            
+
             logger.info("✅ config.toml updated")
-            
+
         except Exception as e:
             logger.warning(f"⚠️  Failed to update config.toml: {e}")
-    
+
     def _update_app_toml(self, app_config_file: str):
         """Update app.toml with custom settings"""
         try:
             with open(app_config_file, 'r') as f:
                 config_content = f.read()
-            
-            # Update API settings
+
             config_content = config_content.replace(
                 'enable = false',
                 'enable = true',
-                1  # Only first occurrence
+                1
             )
-            
+
             config_content = config_content.replace(
                 'address = "tcp://0.0.0.0:1317"',
                 f'address = "tcp://0.0.0.0:{self.config.api_port}"'
             )
-            
-            # Update gRPC settings
+
             config_content = config_content.replace(
                 'address = "0.0.0.0:9090"',
                 f'address = "0.0.0.0:{self.config.grpc_port}"'
             )
 
-            # Configure QIE V3 minimum gas prices in aqie
             if self.config.minimum_gas_prices:
                 if 'minimum-gas-prices = ""' in config_content:
                     config_content = config_content.replace(
@@ -523,79 +463,67 @@ class QIESetupManager:
                         count=1,
                         flags=re.MULTILINE,
                     )
-            
+
             with open(app_config_file, 'w') as f:
                 f.write(config_content)
-            
+
             logger.info("✅ app.toml updated")
-            
+
         except Exception as e:
             logger.warning(f"⚠️  Failed to update app.toml: {e}")
-    
+
     def initialize_genesis(self, genesis_url: Optional[str] = None) -> bool:
-        """
-        Initialize genesis file
-        
-        Args:
-            genesis_url: URL to download genesis file (optional)
-            
-        Returns:
-            True if successful
-        """
+        """Initialize genesis file."""
         try:
             logger.info("🌍 Initializing genesis file...")
-            
+
             genesis_file = os.path.join(self.config.config_dir, 'genesis.json')
-            effective_genesis_url = genesis_url or self.config.genesis_url or os.getenv("QIE_GENESIS_URL", "").strip()
-            
+            effective_genesis_url = (
+                genesis_url
+                or self.config.genesis_url
+                or os.getenv("QIE_GENESIS_URL", "").strip()
+            )
+
             if effective_genesis_url:
-                # Download genesis file
                 logger.info(f"📥 Downloading genesis from {effective_genesis_url}...")
                 response = requests.get(effective_genesis_url, timeout=60)
                 response.raise_for_status()
-                
+
                 with open(genesis_file, 'w') as f:
                     f.write(response.text)
-                
+
                 logger.info(f"✅ Genesis file downloaded to {genesis_file}")
             else:
-                # Use default genesis (already created by init)
                 if os.path.exists(genesis_file):
                     logger.info(f"✅ Genesis file exists at {genesis_file}")
                 else:
                     logger.warning("⚠️  Genesis file not found, using default")
-            
-            # Validate genesis
+
             with open(genesis_file, 'r') as f:
                 genesis_data = json.load(f)
                 chain_id = genesis_data.get('chain_id', '')
                 logger.info(f"✅ Genesis validated - Chain ID: {chain_id}")
-            
+
             return True
-            
+
         except Exception as e:
             logger.error(f"❌ Failed to initialize genesis: {e}")
             return False
-    
+
     def validate_node_binary(self) -> bool:
-        """
-        Validate QIE node binary
-        
-        Returns:
-            True if valid
-        """
+        """Validate QIE node binary."""
         try:
             if not os.path.exists(self.config.qied_binary):
                 logger.error(f"❌ Binary not found: {self.config.qied_binary}")
                 return False
-            
+
             result = subprocess.run(
                 [self.config.qied_binary, 'version'],
                 capture_output=True,
                 text=True,
-                timeout=10
+                timeout=10,
             )
-            
+
             if result.returncode == 0:
                 version = result.stdout.strip()
                 logger.info(f"✅ Binary validated: {version}")
@@ -603,38 +531,30 @@ class QIESetupManager:
             else:
                 logger.error(f"❌ Binary validation failed: {result.stderr}")
                 return False
-                
+
         except Exception as e:
             logger.error(f"❌ Binary validation error: {e}")
             return False
-    
+
     def check_configuration_syntax(self) -> bool:
-        """
-        Check configuration file syntax
-        
-        Returns:
-            True if valid
-        """
+        """Check configuration file syntax."""
         try:
             config_file = os.path.join(self.config.config_dir, 'config.toml')
             app_config_file = os.path.join(self.config.config_dir, 'app.toml')
             genesis_file = os.path.join(self.config.config_dir, 'genesis.json')
-            
+
             issues = []
-            
-            # Check config.toml
+
             if not os.path.exists(config_file):
                 issues.append(f"❌ config.toml not found at {config_file}")
             else:
                 logger.info("✅ config.toml exists")
-            
-            # Check app.toml
+
             if not os.path.exists(app_config_file):
                 issues.append(f"❌ app.toml not found at {app_config_file}")
             else:
                 logger.info("✅ app.toml exists")
-            
-            # Check genesis.json
+
             if not os.path.exists(genesis_file):
                 issues.append(f"❌ genesis.json not found at {genesis_file}")
             else:
@@ -644,57 +564,52 @@ class QIESetupManager:
                     logger.info("✅ genesis.json valid JSON")
                 except json.JSONDecodeError as e:
                     issues.append(f"❌ genesis.json invalid: {e}")
-            
+
             if issues:
                 for issue in issues:
                     logger.error(issue)
                 return False
-            
+
             logger.info("✅ Configuration syntax validated")
             return True
-            
+
         except Exception as e:
             logger.error(f"❌ Configuration validation error: {e}")
             return False
-    
+
     def initialize_node_state(self) -> bool:
-        """
-        Initialize node state (unsafe-reset-all)
-        
-        Returns:
-            True if successful
-        """
+        """Initialize node state (unsafe-reset-all)."""
         try:
             logger.info("🔄 Initializing node state...")
-            
+
             result = subprocess.run(
                 [
                     self.config.qied_binary,
                     'tendermint',
                     'unsafe-reset-all',
-                    '--home', self.config.qie_home
+                    '--home', self.config.qie_home,
                 ],
                 capture_output=True,
                 text=True,
-                timeout=30
+                timeout=30,
             )
-            
+
             if result.returncode == 0:
                 logger.info("✅ Node state initialized")
                 return True
             else:
                 logger.error(f"❌ Node state initialization failed: {result.stderr}")
                 return False
-                
+
         except Exception as e:
             logger.error(f"❌ Node state initialization error: {e}")
             return False
-    
+
     def print_setup_summary(self):
         """Print setup summary and next steps"""
-        print("\n" + "="*60)
+        print("\n" + "=" * 60)
         print("🎉 QIE Node Setup Summary")
-        print("="*60)
+        print("=" * 60)
         print(f"Moniker:         {self.config.moniker}")
         print(f"Chain ID:        {self.config.chain_id}")
         print(f"Home Directory:  {self.config.qie_home}")
@@ -703,27 +618,23 @@ class QIESetupManager:
         print(f"API Endpoint:    {self.config.api_endpoint}")
         print(f"P2P Port:        {self.config.p2p_port}")
         print(f"gRPC Port:       {self.config.grpc_port}")
-        print("="*60)
+        print("=" * 60)
         print("\n📋 Next Steps:")
         print("1. Start the node:")
         print(f"   {self.config.qied_binary} start --home {self.config.qie_home}")
         print("\n2. Create a wallet:")
         print(f"   {self.config.qied_binary} keys add validator --home {self.config.qie_home}")
-        print("\n3. Get testnet coins:")
+        print("\n3. Get coins:")
         print("   Visit: https://docs.qie.digital/how-to-become-a-validator-on-qie-v3/7.-get-some-qie-coins")
         print("\n4. Register as validator:")
         print("   See: https://docs.qie.digital/how-to-become-a-validator-on-qie-v3/8.-register-your-validator")
-        print("="*60 + "\n")
-    
+        print("=" * 60 + "\n")
+
     def generate_dockerfile(self, output_path: Optional[str] = None) -> bool:
         """
-        Generate Dockerfile for QIE node (POSIX container layout safe from Windows hosts)
-        
-        Args:
-            output_path: Path to save Dockerfile (default: ./Dockerfile.qie)
-            
-        Returns:
-            True if successful
+        Generate Dockerfile for QIE node with an auto-initializing entrypoint
+        so a fresh container initializes node config, applies genesis/peers/gas
+        settings, and starts cleanly without pre-existing host files.
         """
         try:
             if output_path is None:
@@ -732,7 +643,7 @@ class QIESetupManager:
             container_home = "/home/qie/.qieMainnetNode"
             release_tag = os.getenv("QIE_RELEASE_TAG", "QIE-Mainnet-V6")
 
-            dockerfile_content = f"""# QIE Node Dockerfile
+            dockerfile_content = f"""# QIE Node Dockerfile (Auto-Initializing)
 FROM ubuntu:22.04
 
 ARG QIE_RELEASE_TAG={release_tag}
@@ -752,46 +663,69 @@ RUN useradd -m -s /bin/bash qie
 RUN curl -fsSL "https://github.com/qieadmin/qiev3-mainnet/releases/download/${{QIE_RELEASE_TAG}}/qied" -o /usr/local/bin/qied \\
     && chmod +x /usr/local/bin/qied
 
-# Set working directory
+# Create auto-initializing entrypoint script
+RUN cat <<'EOF' > /usr/local/bin/qie-entrypoint.sh
+#!/usr/bin/env bash
+set -euo pipefail
+
+QIE_HOME="${{QIE_HOME:-{container_home}}}"
+MONIKER="${{MONIKER:-{self.config.moniker}}}"
+CHAIN_ID="${{CHAIN_ID:-{self.config.chain_id}}}"
+
+mkdir -p "$QIE_HOME/config" "$QIE_HOME/data" "$QIE_HOME/logs"
+
+if [ ! -f "$QIE_HOME/config/config.toml" ]; then
+    echo "[*] Initializing fresh QIE node home at $QIE_HOME (chain: $CHAIN_ID)"
+    qied init "$MONIKER" --chain-id "$CHAIN_ID" --home "$QIE_HOME"
+fi
+
+if [ -n "${{QIE_GENESIS_URL:-}}" ]; then
+    echo "[*] Fetching genesis.json from $QIE_GENESIS_URL"
+    curl -fsSL "$QIE_GENESIS_URL" -o "$QIE_HOME/config/genesis.json"
+fi
+
+sed -i 's|laddr = "tcp://127.0.0.1:26657"|laddr = "tcp://0.0.0.0:{self.config.rpc_port}"|g' "$QIE_HOME/config/config.toml" || true
+sed -i 's|cors_allowed_origins = \\[\\]|cors_allowed_origins = ["*"]|g' "$QIE_HOME/config/config.toml" || true
+sed -i 's|minimum-gas-prices = ""|minimum-gas-prices = "{self.config.minimum_gas_prices}"|g' "$QIE_HOME/config/app.toml" || true
+
+if [ -n "${{QIE_SEEDS:-}}" ]; then
+    sed -i "s|seeds = \\"[^\\"]*\\"|seeds = \\"${{QIE_SEEDS}}\\"|g" "$QIE_HOME/config/config.toml" || true
+fi
+if [ -n "${{QIE_PERSISTENT_PEERS:-}}" ]; then
+    sed -i "s|persistent_peers = \\"[^\\"]*\\"|persistent_peers = \\"${{QIE_PERSISTENT_PEERS}}\\"|g" "$QIE_HOME/config/config.toml" || true
+fi
+
+exec qied start --home "$QIE_HOME"
+EOF
+RUN chmod +x /usr/local/bin/qie-entrypoint.sh
+
 WORKDIR /home/qie
 USER qie
 
-# Create POSIX node directories inside container
 RUN mkdir -p {container_home}/config \\
     {container_home}/data \\
     {container_home}/logs
 
-# Expose ports
 EXPOSE {self.config.rpc_port} {self.config.p2p_port} {self.config.grpc_port} {self.config.api_port}
 
-# Health check
 HEALTHCHECK --interval=30s --timeout=10s --retries=3 \\
-    CMD curl -f http://localhost:{self.config.rpc_port}/health || exit 1
+    CMD curl -f http://localhost:{self.config.rpc_port}/status || exit 1
 
-# Start node
-CMD ["qied", "start", "--home", "{container_home}"]
+ENTRYPOINT ["/usr/local/bin/qie-entrypoint.sh"]
 """
-            
-            with open(output_path, 'w') as f:
+
+            with open(output_path, 'w', encoding='utf-8') as f:
                 f.write(dockerfile_content)
-            
+
             logger.info(f"✅ Dockerfile generated: {output_path}")
             return True
-            
+
         except Exception as e:
             logger.error(f"❌ Failed to generate Dockerfile: {e}")
             return False
-    
+
     def generate_docker_compose(self, output_path: Optional[str] = None) -> bool:
-        """
-        Generate docker-compose.yml for QIE node
-        
-        Args:
-            output_path: Path to save docker-compose.yml
-            
-        Returns:
-            True if successful
-        """
+        """Generate docker-compose.yml for QIE node."""
         try:
             if output_path is None:
                 output_path = os.path.join(os.getcwd(), 'docker-compose.qie.yml')
@@ -799,7 +733,7 @@ CMD ["qied", "start", "--home", "{container_home}"]
             container_home = "/home/qie/.qieMainnetNode"
             container_config = f"{container_home}/config"
             container_logs = f"{container_home}/logs"
-            
+
             compose_content = f"""version: '3.8'
 
 services:
@@ -821,9 +755,12 @@ services:
       - CHAIN_ID={self.config.chain_id}
       - MONIKER={self.config.moniker}
       - QIE_HOME={container_home}
+      - QIE_GENESIS_URL={self.config.genesis_url}
+      - QIE_SEEDS={self.config.seeds}
+      - QIE_PERSISTENT_PEERS={self.config.persistent_peers}
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:{self.config.rpc_port}/health"]
+      test: ["CMD", "curl", "-f", "http://localhost:{self.config.rpc_port}/status"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -833,17 +770,17 @@ volumes:
   qie-data:
     driver: local
 """
-            
-            with open(output_path, 'w') as f:
+
+            with open(output_path, 'w', encoding='utf-8') as f:
                 f.write(compose_content)
-            
+
             logger.info(f"✅ Docker Compose file generated: {output_path}")
             return True
-            
+
         except Exception as e:
             logger.error(f"❌ Failed to generate docker-compose.yml: {e}")
             return False
-    
+
     def _build_node_manager(self) -> QIENodeManager:
         """Construct a QIENodeManager using the current NodeConfig endpoints."""
         return QIENodeManager(
@@ -856,19 +793,14 @@ volumes:
         )
 
     def get_node_status(self) -> Dict[str, Any]:
-        """
-        Get node status (prefers local qied binary if present, falls back to RPC)
-        
-        Returns:
-            Node status information
-        """
+        """Get node status (prefers local qied binary if present, falls back to RPC)."""
         try:
             if os.path.exists(self.config.qied_binary):
                 result = subprocess.run(
                     [self.config.qied_binary, 'status', '--home', self.config.qie_home],
                     capture_output=True,
                     text=True,
-                    timeout=10
+                    timeout=10,
                 )
                 if result.returncode == 0:
                     status = json.loads(result.stdout)
@@ -894,23 +826,18 @@ volumes:
         except Exception as e:
             return {
                 'status': 'error',
-                'error': str(e)
+                'error': str(e),
             }
-    
+
     def check_sync_progress(self) -> Dict[str, Any]:
-        """
-        Check block synchronization progress (Tendermint /status with EVM RPC fallback)
-        
-        Returns:
-            Sync progress information
-        """
+        """Check block synchronization progress (Tendermint /status with EVM RPC fallback)."""
         try:
             response = requests.get(
                 f"{self.config.rpc_endpoint.rstrip('/')}/status",
-                timeout=10
+                timeout=10,
             )
             response.raise_for_status()
-            
+
             data = response.json()
             sync_info = data.get('result', {}).get('sync_info', {})
             if sync_info:
@@ -918,7 +845,7 @@ volumes:
                     'catching_up': sync_info.get('catching_up', False),
                     'latest_block_height': sync_info.get('latest_block_height', '0'),
                     'latest_block_time': sync_info.get('latest_block_time', ''),
-                    'synced': not sync_info.get('catching_up', True)
+                    'synced': not sync_info.get('catching_up', True),
                 }
         except Exception as exc:
             logger.debug(f"Tendermint /status check failed, falling back to QIENodeManager: {exc}")
@@ -935,46 +862,32 @@ volumes:
             }
         except Exception as e:
             logger.error(f"❌ Failed to check sync progress: {e}")
-            return {
-                'error': str(e)
-            }
-    
+            return {'error': str(e)}
+
     def check_network_connectivity(self) -> Dict[str, Any]:
-        """
-        Check network connectivity
-        
-        Returns:
-            Network connectivity information
-        """
+        """Check network connectivity."""
         try:
             response = requests.get(
                 f"{self.config.rpc_endpoint}/net_info",
-                timeout=10
+                timeout=10,
             )
             response.raise_for_status()
-            
+
             data = response.json()
             result = data.get('result', {})
-            
+
             return {
                 'listening': result.get('listening', False),
                 'n_peers': len(result.get('peers', [])),
-                'peers': result.get('peers', [])
+                'peers': result.get('peers', []),
             }
-            
+
         except Exception as e:
             logger.error(f"❌ Failed to check network connectivity: {e}")
-            return {
-                'error': str(e)
-            }
-    
+            return {'error': str(e)}
+
     def get_resource_usage(self) -> Dict[str, Any]:
-        """
-        Get resource usage (CPU, memory, disk)
-        
-        Returns:
-            Resource usage information
-        """
+        """Get resource usage (CPU, memory, disk)."""
         try:
             disk = psutil.disk_usage(self._get_disk_target())
             mem = psutil.virtual_memory()
@@ -984,27 +897,25 @@ volumes:
                     'total_gb': round(mem.total / (1024**3), 2),
                     'used_gb': round(mem.used / (1024**3), 2),
                     'available_gb': round(mem.available / (1024**3), 2),
-                    'percent': mem.percent
+                    'percent': mem.percent,
                 },
                 'disk': {
                     'total_gb': round(disk.total / (1024**3), 2),
                     'used_gb': round(disk.used / (1024**3), 2),
                     'free_gb': round(disk.free / (1024**3), 2),
-                    'percent': disk.percent
-                }
+                    'percent': disk.percent,
+                },
             }
-            
+
         except Exception as e:
             logger.error(f"❌ Failed to get resource usage: {e}")
-            return {
-                'error': str(e)
-            }
-    
+            return {'error': str(e)}
+
     def print_documentation(self):
         """Print setup instructions and documentation links"""
-        print("\n" + "="*60)
+        print("\n" + "=" * 60)
         print("📚 QIE Node Documentation")
-        print("="*60)
+        print("=" * 60)
         print("\n🔗 Official Documentation:")
         print("   - Main Guide: https://docs.qie.digital/how-to-become-a-validator-on-qie-v3")
         print("   - Install Node: https://docs.qie.digital/how-to-become-a-validator-on-qie-v3/2.-install-qie-node")
@@ -1016,8 +927,8 @@ volumes:
         print(f"   - Create Wallet:   {self.config.qied_binary} keys add validator --home {self.config.qie_home}")
         print(f"   - List Wallets:    {self.config.qied_binary} keys list --home {self.config.qie_home}")
         print(f"   - Check Balance:   {self.config.qied_binary} query bank balances <address> --home {self.config.qie_home}")
-        print("="*60 + "\n")
-    
+        print("=" * 60 + "\n")
+
     def resolve_target(self, target: str = "auto") -> str:
         """Resolve execution mode ('local', 'docker', 'wsl', or 'remote')."""
         chosen = (target or "auto").lower()
@@ -1107,8 +1018,25 @@ volumes:
             if not shutil.which('wsl'):
                 logger.error("❌ WSL executable not found")
                 return False
+            probe = subprocess.run(
+                ['wsl', 'bash', '-lc', 'test -x ~/.qie/qied && test -f ~/.qieMainnetNode/config/config.toml'],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            if probe.returncode != 0:
+                logger.error(
+                    "❌ WSL qied binary or node config not initialized. "
+                    "Run `wsl bash scripts/setup_qie_validator.sh` first, or use --target docker / --target remote."
+                )
+                return False
             res = subprocess.run(
-                ['wsl', 'bash', '-lc', '~/.qie/qied start --home ~/.qieMainnetNode > ~/.qieMainnetNode/logs/node.log 2>&1 &'],
+                [
+                    'wsl',
+                    'bash',
+                    '-lc',
+                    'mkdir -p ~/.qieMainnetNode/logs && nohup ~/.qie/qied start --home ~/.qieMainnetNode > ~/.qieMainnetNode/logs/node.log 2>&1 &',
+                ],
                 capture_output=True,
                 text=True,
                 timeout=30,
@@ -1119,7 +1047,6 @@ volumes:
             logger.info("✅ WSL QIE node start dispatched")
             return True
 
-        # Local Linux node
         result = self._build_node_manager().start_qie_node()
         return bool(result.get('success'))
 
@@ -1135,16 +1062,22 @@ volumes:
     ) -> bool:
         """
         Run complete QIE node setup and sync orchestration across local Linux,
-        Docker, WSL, or remote RPC targets.
+        Docker, WSL, or remote RPC verification targets.
         """
         resolved_target = self.resolve_target(target)
         effective_genesis_url = genesis_url or self.config.genesis_url or None
 
-        print("\n" + "="*60)
+        print("\n" + "=" * 60)
         print(f"🚀 Starting QIE Node Complete Setup (target={resolved_target}, dry_run={dry_run})")
-        print("="*60 + "\n")
+        print("=" * 60 + "\n")
 
         if dry_run:
+            self.last_setup_report = {
+                "target": resolved_target,
+                "dry_run": True,
+                "deployed_local_node": False,
+                "synced": None,
+            }
             logger.info(
                 f"🔍 Dry-run validated: target={resolved_target}, chain_id={self.config.chain_id}, "
                 f"rpc={self.config.rpc_endpoint}, evm_rpc={self.config.evm_rpc_endpoint}"
@@ -1152,22 +1085,36 @@ volumes:
             return True
 
         if resolved_target == 'remote':
-            print("🌐 Using remote QIE RPC/EVM node orchestration (Windows API + MetaMask compatible)...")
+            print("🌐 Verifying remote QIE RPC/EVM node sync (Windows API + MetaMask mode; no local qied deployed)...")
             sync_info = self.check_remote_sync(
                 wait=wait_for_sync,
                 max_attempts=max_sync_attempts,
                 interval=sync_interval,
             )
+            self.last_setup_report = {
+                "target": "remote",
+                "mode": "remote_verification",
+                "deployed_local_node": False,
+                "synced": bool(sync_info.get("synced")),
+                "height": sync_info.get("height", 0),
+                "rpc_url": self.config.rpc_endpoint,
+            }
             logger.info(
-                f"Remote QIE sync check: synced={sync_info.get('synced')}, "
+                f"Remote QIE sync verification: synced={sync_info.get('synced')}, "
                 f"height={sync_info.get('height')}, msg={sync_info.get('message')}"
             )
             return bool(sync_info.get('synced'))
 
         if resolved_target == 'docker':
-            print("🐳 Generating Docker configuration for Linux qied container...")
+            print("🐳 Generating auto-initializing Docker configuration for Linux qied container...")
             if not (self.generate_dockerfile() and self.generate_docker_compose()):
                 return False
+            self.last_setup_report = {
+                "target": "docker",
+                "mode": "docker_deployment",
+                "deployed_local_node": True,
+                "synced": False,
+            }
             if auto_start:
                 if not self.start_node('docker'):
                     return False
@@ -1177,14 +1124,22 @@ volumes:
                         max_attempts=max_sync_attempts,
                         interval=sync_interval,
                     )
+                    self.last_setup_report["synced"] = bool(sync_info.get("synced"))
+                    self.last_setup_report["height"] = sync_info.get("height", 0)
                     return bool(sync_info.get('synced'))
             return True
 
         if resolved_target == 'wsl':
-            print("🪟 Delegating Linux node installation & startup to WSL...")
+            print("🪟 Delegating Linux node verification & startup to WSL...")
             if not shutil.which('wsl'):
                 logger.error("❌ WSL is not available on this host; use --target docker or --target remote")
                 return False
+            self.last_setup_report = {
+                "target": "wsl",
+                "mode": "wsl_deployment",
+                "deployed_local_node": True,
+                "synced": False,
+            }
             if auto_start and not self.start_node('wsl'):
                 return False
             if auto_start and wait_for_sync:
@@ -1193,48 +1148,50 @@ volumes:
                     max_attempts=max_sync_attempts,
                     interval=sync_interval,
                 )
+                self.last_setup_report["synced"] = bool(sync_info.get("synced"))
+                self.last_setup_report["height"] = sync_info.get("height", 0)
                 return bool(sync_info.get('synced'))
             return True
 
         # Local Linux node setup
-        # Step 1: Validate system requirements
         print("📋 Step 1/6: Validating system requirements...")
-        is_valid, issues = self.validate_system_requirements()
+        is_valid, _issues = self.validate_system_requirements()
         if not is_valid:
             logger.error("❌ Setup aborted due to system requirement failures")
             return False
-        
-        # Step 2: Download binary
+
         print("\n📥 Step 2/6: Downloading QIE binary...")
         if not self.download_qie_binary():
             logger.error("❌ Setup aborted: Binary download failed")
             return False
-        
-        # Step 3: Install node
+
         print("\n🔧 Step 3/6: Installing QIE node...")
         if not self.install_qie_node():
             logger.error("❌ Setup aborted: Node installation failed")
             return False
-        
-        # Step 4: Create configuration
+
         print("\n⚙️  Step 4/6: Creating node configuration...")
         if not self.create_node_config():
             logger.error("❌ Setup aborted: Configuration creation failed")
             return False
-        
-        # Step 5: Initialize genesis
+
         print("\n🌍 Step 5/6: Initializing genesis...")
         if not self.initialize_genesis(genesis_url=effective_genesis_url):
             logger.error("❌ Setup aborted: Genesis initialization failed")
             return False
-        
-        # Step 6: Validate setup
+
         print("\n✅ Step 6/6: Validating setup...")
         if not self.validate_node_binary() or not self.check_configuration_syntax():
             logger.error("❌ Setup validation failed")
             return False
 
-        # Step 7-8: Start node & wait for network sync before monitoring starts
+        self.last_setup_report = {
+            "target": "local",
+            "mode": "local_deployment",
+            "deployed_local_node": True,
+            "synced": False,
+        }
+
         if auto_start:
             print("\n🚀 Starting QIE node and verifying sync...")
             if not self.start_node('local'):
@@ -1246,14 +1203,15 @@ volumes:
                     max_attempts=max_sync_attempts,
                     interval=sync_interval,
                 )
+                self.last_setup_report["synced"] = bool(sync_info.get("synced"))
+                self.last_setup_report["height"] = sync_info.get("height", 0)
                 if not sync_info.get('synced'):
                     logger.warning(f"⚠️  Node started but not yet synced: {sync_info.get('message')}")
                     return False
-        
-        # Print summary
+
         self.print_setup_summary()
         self.print_documentation()
-        
+
         logger.info("🎉 QIE node setup completed successfully!")
         return True
 
@@ -1261,11 +1219,11 @@ volumes:
 def main():
     """Main entry point for CLI usage"""
     import argparse
-    
+
     parser = argparse.ArgumentParser(
         description='QIE Node Setup and Configuration Manager'
     )
-    
+
     parser.add_argument(
         'command',
         choices=[
@@ -1275,7 +1233,7 @@ def main():
         ],
         help='Command to execute'
     )
-    
+
     parser.add_argument('--moniker', help='Node moniker (default: valiguard-ai-validator)')
     parser.add_argument('--home', help='QIE home directory')
     parser.add_argument('--chain-id', help='QIE chain ID (default: qie_1990-1)')
@@ -1293,10 +1251,9 @@ def main():
     parser.add_argument('--no-start', action='store_true', help='Do not start node after setup')
     parser.add_argument('--no-wait-sync', action='store_true', help='Do not wait for block sync completion')
     parser.add_argument('--force', action='store_true', help='Force operation')
-    
+
     args = parser.parse_args()
-    
-    # Create config
+
     config = NodeConfig()
     if args.moniker:
         config.moniker = args.moniker
@@ -1313,16 +1270,14 @@ def main():
         config.config_dir = os.path.join(config.qie_home, 'config')
         config.data_dir = os.path.join(config.qie_home, 'data')
         config.logs_dir = os.path.join(config.qie_home, 'logs')
-    
-    # Create manager
+
     manager = QIESetupManager(config)
 
     if args.remote_sync_check:
         sync_info = manager.check_remote_sync(wait=not args.no_wait_sync)
         print(json.dumps(sync_info, indent=2))
         sys.exit(0 if sync_info.get('synced') else 1)
-    
-    # Execute command
+
     if args.command == 'setup':
         success = manager.run_full_setup(
             auto_start=not args.no_start,
@@ -1332,53 +1287,34 @@ def main():
             dry_run=args.dry_run,
         )
         sys.exit(0 if success else 1)
-    
     elif args.command == 'validate':
-        is_valid, issues = manager.validate_system_requirements()
+        is_valid, _issues = manager.validate_system_requirements()
         sys.exit(0 if is_valid else 1)
-    
     elif args.command == 'download':
-        success = manager.download_qie_binary(force=args.force)
-        sys.exit(0 if success else 1)
-    
+        sys.exit(0 if manager.download_qie_binary(force=args.force) else 1)
     elif args.command == 'install':
-        success = manager.install_qie_node()
-        sys.exit(0 if success else 1)
-    
+        sys.exit(0 if manager.install_qie_node() else 1)
     elif args.command == 'config':
-        success = manager.create_node_config()
-        sys.exit(0 if success else 1)
-    
+        sys.exit(0 if manager.create_node_config() else 1)
     elif args.command == 'genesis':
-        success = manager.initialize_genesis()
-        sys.exit(0 if success else 1)
-    
+        sys.exit(0 if manager.initialize_genesis() else 1)
     elif args.command == 'status':
-        status = manager.get_node_status()
-        print(json.dumps(status, indent=2))
+        print(json.dumps(manager.get_node_status(), indent=2))
         sys.exit(0)
-    
     elif args.command == 'sync':
-        sync_info = manager.check_sync_progress()
-        print(json.dumps(sync_info, indent=2))
+        print(json.dumps(manager.check_sync_progress(), indent=2))
         sys.exit(0)
-    
     elif args.command == 'network':
-        network_info = manager.check_network_connectivity()
-        print(json.dumps(network_info, indent=2))
+        print(json.dumps(manager.check_network_connectivity(), indent=2))
         sys.exit(0)
-    
     elif args.command == 'resources':
-        resources = manager.get_resource_usage()
-        print(json.dumps(resources, indent=2))
+        print(json.dumps(manager.get_resource_usage(), indent=2))
         sys.exit(0)
-    
     elif args.command == 'docker':
         manager.generate_dockerfile()
         manager.generate_docker_compose()
         print("✅ Docker files generated")
         sys.exit(0)
-    
     elif args.command == 'docs':
         manager.print_documentation()
         sys.exit(0)

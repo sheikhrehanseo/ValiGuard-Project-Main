@@ -1,8 +1,8 @@
-"""Canonical transaction scoring and persistence shared by all entry points."""
+"""Canonical transaction scoring, persistence, and outage-recovery shared by all entry points."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 from types import SimpleNamespace
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from core.severity import is_alerting_severity, severity_from_score
 from database.models import (
@@ -14,6 +14,10 @@ from database.models import (
     Transaction,
     TransactionStatus,
 )
+
+
+def _utc_now_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def _severity_enum(value: str) -> SeverityLevel:
@@ -49,27 +53,25 @@ def score_and_persist_transaction(
     caller's session context exits successfully and commits.
 
     Re-score semantics & idempotency:
+    - Unknown `value=None` is passed verbatim to the ML layer (never coerced
+      to `0.0`), preserving honest distinction between missing amounts and
+      genuine 0-QIE contract calls.
     - Transaction: If an existing transaction exists for `tx_hash`, its status
-      is updated. If a valid score is available, `anomaly_score` and `is_flagged`
-      are updated. If the model is unavailable on re-score, the prior valid
-      `anomaly_score` and `is_flagged` are preserved (never overwritten with NULL/False).
+      and newly enriched fields are updated. If the model is unavailable on
+      re-score, prior valid `anomaly_score` and `is_flagged` are preserved.
     - AnomalyDetection: Exactly one row per transaction, ever. On re-score, the
-      existing row is updated in place (score, confidence, features_used, model_version,
-      severity, reason). The latest evaluation is authoritative; intermediate score
-      history is not retained.
-    - Alert: If an UNRESOLVED alert exists for the transaction, its severity and
-      message are updated in place (escalation or de-escalation). If the existing
-      alert is RESOLVED, create NO new alert — the operator has already acted.
-      Never append a second alert row.
-    - Reason & Message truncation: Detection reason and alert message are capped
-      at 500 characters, truncating with an ellipsis ('...') if longer, to prevent
-      PostgreSQL write rejections.
-    - Bridge association: `bridge_id` is set ONLY on a real sender/receiver address
-      match against known bridges, or NULL otherwise. Synthetic default bridge rows
-      are never created.
+      existing row is updated in place while retaining `initial_reason`,
+      `initial_score`, and `initial_severity` inside `features_used` for audit
+      provenance.
+    - Alert: If an UNRESOLVED alert exists for the transaction, its severity
+      and message are updated in place while retaining the original trigger
+      reason. If the existing alert is RESOLVED, create NO new alert.
+    - Reason & Message truncation: Capped at 500 characters with ellipsis.
+    - Bridge association: `bridge_id` is set ONLY on a real sender/receiver
+      address match against known bridges, or NULL otherwise.
     """
     scoring_transaction = SimpleNamespace(
-        value=float(value) if value is not None else 0.0,
+        value=float(value) if value is not None else None,
         sender=sender,
         receiver=receiver,
         timestamp=timestamp,
@@ -87,9 +89,13 @@ def score_and_persist_transaction(
 
     if transaction is not None:
         for name, new_value in {
-            "value": value, "sender": sender, "receiver": receiver,
-            "source_chain": source_chain, "destination_chain": destination_chain,
-            "bridge_id": bridge_id, "asset_symbol": asset_symbol,
+            "value": value,
+            "sender": sender,
+            "receiver": receiver,
+            "source_chain": source_chain,
+            "destination_chain": destination_chain,
+            "bridge_id": bridge_id,
+            "asset_symbol": asset_symbol,
             "asset_address": asset_address,
         }.items():
             if new_value is not None:
@@ -98,9 +104,7 @@ def score_and_persist_transaction(
             transaction.timestamp = timestamp
 
     if model_unavailable:
-        # Check if this is a re-score of a transaction with an existing valid score
         if transaction is not None and transaction.anomaly_score is not None:
-            # Preserve the previous valid score and is_flagged
             risk_score = transaction.anomaly_score
             flagged = transaction.is_flagged
             severity = severity_from_score(risk_score)
@@ -118,7 +122,11 @@ def score_and_persist_transaction(
             unavailable_score.update({
                 "risk_score": risk_score,
                 "severity": severity,
-                "reason": existing_detection.reason if existing_detection else score_result.get("reason"),
+                "reason": (
+                    existing_detection.reason
+                    if existing_detection
+                    else score_result.get("reason")
+                ),
                 "model_unavailable": True,
             })
             return {
@@ -128,10 +136,7 @@ def score_and_persist_transaction(
                 "score": unavailable_score,
             }
 
-        # Model unavailable on first-time scoring (or tx had no prior score)
         severity = "low"
-        flagged = False
-        risk_score = None
         if transaction is None:
             if bridge_id is None and (sender or receiver):
                 known_addresses = [a for a in (sender, receiver) if a]
@@ -215,14 +220,13 @@ def score_and_persist_transaction(
 
     session.flush()
 
-    # Feature extraction & reason preparation
     feature_names = (
         anomaly_model.feature_extractor.get_feature_names()
         if getattr(anomaly_model, "feature_extractor", None)
         else []
     )
     features = score_result.get("features") or []
-    features_used = {
+    features_used: Dict[str, Any] = {
         name: float(feature_value)
         for name, feature_value in zip(feature_names, features)
     }
@@ -244,11 +248,16 @@ def score_and_persist_transaction(
         reason = f"{reason}; {marker}" if reason else marker
     reason = _truncate_text(reason, 500)
 
-    # AnomalyDetection: exactly one row per transaction, ever.
+    # AnomalyDetection: exactly one row per transaction, preserving original audit provenance.
     detection = session.query(AnomalyDetection).filter_by(
         transaction_id=transaction.id
     ).first()
     if detection is None:
+        initial_reason = reason
+        features_used["initial_reason"] = initial_reason
+        features_used["initial_score"] = risk_score
+        features_used["initial_severity"] = severity
+        features_used["rescore_count"] = 0
         detection = AnomalyDetection(
             transaction_id=transaction.id,
             anomaly_score=risk_score,
@@ -260,6 +269,22 @@ def score_and_persist_transaction(
         )
         session.add(detection)
     else:
+        prev_features = (
+            dict(detection.features_used)
+            if isinstance(detection.features_used, dict)
+            else {}
+        )
+        initial_reason = prev_features.get("initial_reason") or detection.reason or reason
+        features_used["initial_reason"] = initial_reason
+        features_used["initial_score"] = prev_features.get(
+            "initial_score", detection.anomaly_score
+        )
+        features_used["initial_severity"] = prev_features.get(
+            "initial_severity",
+            detection.severity.value if detection.severity else severity,
+        )
+        features_used["rescore_count"] = int(prev_features.get("rescore_count", 0)) + 1
+
         detection.anomaly_score = risk_score
         detection.confidence = float(score_result.get("confidence", 0))
         detection.features_used = features_used
@@ -267,10 +292,6 @@ def score_and_persist_transaction(
         detection.severity = _severity_enum(severity)
         detection.reason = reason
 
-    # Alert handling:
-    # If an UNRESOLVED alert exists for the tx, UPDATE its severity/message in place
-    # (escalation or de-escalation). If the existing alert is RESOLVED, create NO new
-    # alert — the operator has already acted. Never append a second alert row.
     raw_alert_message = (
         f"Anomaly score {risk_score:.2f} ({severity}): "
         f"{score_result.get('reason', 'flagged by ML model')}"
@@ -284,14 +305,24 @@ def score_and_persist_transaction(
     alert = None
     if existing_alert is not None:
         if not existing_alert.is_resolved:
+            prior_trigger = initial_reason or existing_alert.message
             existing_alert.severity = _severity_enum(severity)
-            existing_alert.message = alert_message
             if not flagged:
                 existing_alert.is_resolved = True
-                existing_alert.resolved_at = datetime.utcnow()
+                existing_alert.resolved_at = _utc_now_naive()
+                suffix = f" [Original trigger: {prior_trigger}]" if prior_trigger else ""
                 existing_alert.message = _truncate_text(
-                    f"Automatically resolved: score below alert threshold. {alert_message}", 500
+                    f"Automatically resolved: score below alert threshold. {alert_message}{suffix}",
+                    500,
                 )
+            else:
+                if prior_trigger and prior_trigger != reason:
+                    existing_alert.message = _truncate_text(
+                        f"{alert_message} [Original trigger: {prior_trigger}]",
+                        500,
+                    )
+                else:
+                    existing_alert.message = alert_message
             alert = existing_alert
         else:
             # Resolved alert: operator has already acted. Create NO new alert.
@@ -312,6 +343,8 @@ def score_and_persist_transaction(
         "risk_score": risk_score,
         "severity": severity,
         "reason": reason,
+        "initial_reason": initial_reason,
+        "model_unavailable": False,
     })
     return {
         "transaction": transaction,
@@ -319,3 +352,45 @@ def score_and_persist_transaction(
         "alert": alert,
         "score": canonical_score,
     }
+
+
+def rescore_unscored_transactions(
+    *,
+    session,
+    anomaly_model,
+    limit: int = 100,
+) -> List[Dict[str, Any]]:
+    """
+    Recover transactions that were persisted with `anomaly_score IS NULL`
+    during an ML model outage once a trained model becomes available.
+    """
+    if hasattr(anomaly_model, "is_loaded") and not anomaly_model.is_loaded():
+        return []
+
+    unscored = (
+        session.query(Transaction)
+        .filter(Transaction.anomaly_score.is_(None))
+        .order_by(Transaction.timestamp.asc(), Transaction.id.asc())
+        .limit(limit)
+        .all()
+    )
+    recovered: List[Dict[str, Any]] = []
+    for tx in unscored:
+        res = score_and_persist_transaction(
+            session=session,
+            anomaly_model=anomaly_model,
+            tx_hash=tx.tx_hash,
+            source_chain=tx.source_chain,
+            destination_chain=tx.destination_chain,
+            value=tx.value,
+            sender=tx.sender,
+            receiver=tx.receiver,
+            timestamp=tx.timestamp,
+            status=tx.status,
+            bridge_id=tx.bridge_id,
+            asset_symbol=tx.asset_symbol,
+            asset_address=tx.asset_address,
+        )
+        if not res["score"].get("model_unavailable"):
+            recovered.append(res)
+    return recovered

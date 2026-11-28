@@ -1,0 +1,488 @@
+"""
+Regression and proposal-hardening suite verifying all audit fixes against
+ValiGuard_AI_Proposal.md (FR1-FR6, NFRs, and security hardening).
+"""
+
+from datetime import datetime, timedelta
+import importlib.util
+import json
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import pytest
+
+BACKEND_DIR = Path(__file__).resolve().parent
+ROOT_DIR = BACKEND_DIR.parent
+sys.path.insert(0, str(BACKEND_DIR))
+
+
+def _load_launcher():
+    spec = importlib.util.spec_from_file_location("launcher_hardening", ROOT_DIR / "start_project.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# --- 1. Auth & Config Hardening ---
+
+def test_jwt_secret_rejects_placeholder_and_fails_in_production(monkeypatch):
+    from auth import jwt_auth
+
+    jwt_auth.reset_jwt_secret_cache()
+    monkeypatch.setenv("VALIGUARD_JWT_SECRET", "change-me")
+    monkeypatch.delenv("FLASK_ENV", raising=False)
+    monkeypatch.delenv("VALIGUARD_ENV", raising=False)
+
+    dev_secret = jwt_auth.get_jwt_secret()
+    assert dev_secret != "change-me"
+    assert len(dev_secret) >= 32
+
+    jwt_auth.reset_jwt_secret_cache()
+    monkeypatch.setenv("FLASK_ENV", "production")
+    with pytest.raises(RuntimeError):
+        jwt_auth.get_jwt_secret()
+
+    jwt_auth.reset_jwt_secret_cache()
+    monkeypatch.setenv("VALIGUARD_JWT_SECRET", "a" * 32)
+    assert jwt_auth.get_jwt_secret() == "a" * 32
+    jwt_auth.reset_jwt_secret_cache()
+
+
+def test_operator_allowlist_enforced_on_single_and_bulk_resolution(tmp_path, monkeypatch):
+    import app as app_module
+    from auth.jwt_auth import create_token
+    from database.db import DatabaseConfig, DatabaseManager
+    from database.models import Alert, AlertType, SeverityLevel, Transaction, TransactionStatus
+
+    database = DatabaseManager(DatabaseConfig(f"sqlite:///{tmp_path / 'op_guard.db'}"))
+    database.init_db()
+    monkeypatch.setattr(app_module, "db_manager", database)
+    monkeypatch.setattr(app_module, "ingestion_worker", None)
+
+    operator_wallet = "0x" + "a" * 40
+    viewer_wallet = "0x" + "b" * 40
+    monkeypatch.setenv("VALIGUARD_OPERATOR_WALLETS", operator_wallet)
+
+    with database.get_session() as session:
+        tx = Transaction(
+            tx_hash="0xopguard1",
+            value=1000.0,
+            anomaly_score=85.0,
+            is_flagged=True,
+            status=TransactionStatus.CONFIRMED,
+        )
+        session.add(tx)
+        session.flush()
+        a1 = Alert(
+            transaction_id=tx.id,
+            alert_type=AlertType.ANOMALY,
+            severity=SeverityLevel.CRITICAL,
+            message="critical test",
+        )
+        a2 = Alert(
+            transaction_id=tx.id,
+            alert_type=AlertType.ANOMALY,
+            severity=SeverityLevel.HIGH,
+            message="high test",
+        )
+        session.add_all([a1, a2])
+        session.flush()
+        a1_id, a2_id = a1.id, a2.id
+
+    client = app_module.app.test_client()
+    viewer_headers = {"Authorization": "Bearer " + create_token(viewer_wallet)}
+    op_headers = {"Authorization": "Bearer " + create_token(operator_wallet)}
+
+    # /auth/me reflects operator role accurately
+    assert client.get("/api/v1/auth/me", headers=viewer_headers).get_json()["data"]["is_operator"] is False
+    assert client.get("/api/v1/auth/me", headers=op_headers).get_json()["data"]["is_operator"] is True
+
+    # Non-operator is denied on both single and bulk resolve
+    r_single_denied = client.patch(f"/api/v1/alerts/{a1_id}/resolve", headers=viewer_headers)
+    assert r_single_denied.status_code == 403
+    assert r_single_denied.get_json()["code"] == "OPERATOR_REQUIRED"
+
+    r_bulk_denied = client.post(
+        "/api/v1/alerts/resolve-bulk",
+        json={"alert_ids": [a1_id, a2_id]},
+        headers=viewer_headers,
+    )
+    assert r_bulk_denied.status_code == 403
+    assert r_bulk_denied.get_json()["code"] == "OPERATOR_REQUIRED"
+
+    # Operator succeeds on both
+    assert client.patch(f"/api/v1/alerts/{a1_id}/resolve", headers=op_headers).status_code == 200
+    assert client.post(
+        "/api/v1/alerts/resolve-bulk",
+        json={"alert_ids": [a2_id]},
+        headers=op_headers,
+    ).status_code == 200
+
+
+def test_webhook_env_var_matches_env_example(monkeypatch):
+    import app as app_module
+
+    monkeypatch.setattr(app_module, "WEBHOOK_URL", "")
+    monkeypatch.setenv("VALIGUARD_ALERT_WEBHOOK_URL", "https://hooks.example.test/valiguard")
+    assert app_module._get_webhook_url() == "https://hooks.example.test/valiguard"
+
+
+def test_demo_mode_uses_isolated_database():
+    launcher = _load_launcher()
+    env = launcher.configure_environment(
+        True,
+        {
+            "DATABASE_URL": "sqlite:///./valiguard.db",
+            "DEMO_DATABASE_URL": "sqlite:///./valiguard_demo.db",
+        },
+    )
+    assert env["DATABASE_URL"] == "sqlite:///./valiguard_demo.db"
+    assert env["VALIGUARD_INGESTION_WORKER"] == "0"
+
+    with pytest.raises(RuntimeError):
+        launcher.configure_environment(
+            True,
+            {
+                "DATABASE_URL": "sqlite:///./valiguard.db",
+                "DEMO_DATABASE_URL": "sqlite:///./valiguard.db",
+            },
+        )
+
+
+# --- 2. ML Causality, Deduplication, Unknown Values & Outage Recovery ---
+
+def test_future_observations_do_not_corrupt_earlier_frequency_score():
+    from ml.feature_extraction import FeatureExtractor
+
+    extractor = FeatureExtractor()
+    noon = datetime(2026, 11, 10, 12, 0, 0)
+    for idx in range(6):
+        extractor.extract_features(
+            SimpleNamespace(
+                tx_hash=f"0xnoon{idx}",
+                sender="0xrepeat",
+                value=50.0,
+                timestamp=noon + timedelta(seconds=idx * 10),
+            )
+        )
+
+    earlier_3am = datetime(2026, 11, 10, 3, 0, 0)
+    features = extractor.extract_features(
+        SimpleNamespace(
+            tx_hash="0xearlier3am",
+            sender="0xrepeat",
+            value=50.0,
+            timestamp=earlier_3am,
+        )
+    )
+    # No observations exist at or before 3 AM, so frequency deviation must be 0.0 (not inflated by noon)
+    assert features[1] == 0.0
+
+
+def test_pending_and_confirmed_rescore_does_not_double_count_baseline():
+    from ml.feature_extraction import FeatureExtractor
+
+    extractor = FeatureExtractor()
+    ts = datetime(2026, 11, 10, 14, 0, 0)
+    tx_pending = SimpleNamespace(tx_hash="0xsamehash", sender="0xs1", value=120.0, timestamp=ts)
+    tx_confirmed = SimpleNamespace(tx_hash="0xsamehash", sender="0xs1", value=120.0, timestamp=ts + timedelta(seconds=5))
+
+    extractor.extract_features(tx_pending)
+    extractor.extract_features(tx_confirmed)
+
+    assert len(extractor._history) == 1
+    assert len(extractor._value_history) == 1
+
+
+def test_unknown_value_is_excluded_from_value_history_and_not_zero_suppressed():
+    from ml.anomaly_model import AnomalyModel
+
+    model = AnomalyModel(model_dir=str(BACKEND_DIR / "ml" / "models"))
+    assert model.is_loaded()
+    extractor = model._get_or_create_extractor("native:QIE")
+    before_len = len(extractor._value_history)
+
+    raw_tx = SimpleNamespace(
+        tx_hash="0xrawunknown",
+        sender=None,
+        receiver=None,
+        value=None,
+        timestamp=datetime(2026, 11, 10, 3, 15, 0),
+        asset_symbol="QIE",
+        asset_address=None,
+    )
+    res = model.score(raw_tx)
+    assert res["risk_score"] is not None
+    # Unknown volume must NOT append 0.0 into _value_history
+    assert len(extractor._value_history) == before_len
+
+
+def test_initial_reason_preserved_and_unscored_recovered(tmp_path):
+    from core.scoring import rescore_unscored_transactions, score_and_persist_transaction
+    from database.db import DatabaseConfig, DatabaseManager
+    from database.models import Alert, AnomalyDetection, Transaction, TransactionStatus
+    from test_mempool import UnavailableModel
+    from test_scoring import ConfigurableModel
+
+    db = DatabaseManager(DatabaseConfig(f"sqlite:///{tmp_path / 'recovery.db'}"))
+    db.init_db()
+
+    # 1. Persist transaction during model outage -> NULL anomaly_score
+    with db.get_session() as session:
+        score_and_persist_transaction(
+            session=session,
+            anomaly_model=UnavailableModel(),
+            tx_hash="0xoutage1",
+            source_chain="Ethereum",
+            destination_chain="QIE",
+            value=5000.0,
+            sender="0xsender",
+            receiver="0xreceiver",
+            timestamp=datetime(2026, 11, 10, 12, 0, 0),
+            status=TransactionStatus.PENDING,
+        )
+
+    # 2. Model recovers -> rescore_unscored_transactions backfills score and alert
+    ready_model = ConfigurableModel(score_value=85.0, reason="12.0x volume spike vs. baseline")
+    ready_model.is_loaded = lambda: True
+    with db.get_session() as session:
+        recovered = rescore_unscored_transactions(session=session, anomaly_model=ready_model)
+        assert len(recovered) == 1
+        tx = session.query(Transaction).filter_by(tx_hash="0xoutage1").one()
+        assert tx.anomaly_score == 85.0
+        assert tx.is_flagged is True
+
+    # 3. Re-score below threshold auto-resolves while preserving original trigger reason
+    ready_model.score_value = 15.0
+    ready_model.reason = "Transaction within normal parameters"
+    with db.get_session() as session:
+        score_and_persist_transaction(
+            session=session,
+            anomaly_model=ready_model,
+            tx_hash="0xoutage1",
+            source_chain="Ethereum",
+            destination_chain="QIE",
+            value=5000.0,
+            sender="0xsender",
+            receiver="0xreceiver",
+            timestamp=datetime(2026, 11, 10, 12, 1, 0),
+            status=TransactionStatus.CONFIRMED,
+        )
+        det = session.query(AnomalyDetection).one()
+        alt = session.query(Alert).one()
+        assert det.features_used["initial_reason"] == "12.0x volume spike vs. baseline"
+        assert "Original trigger: 12.0x volume spike vs. baseline" in alt.message
+        assert alt.is_resolved is True
+
+
+# --- 3. Honest Bridge Classification, Multi-Movement, Multi-Msg IBC, Checkpoints & Receipts ---
+
+def test_plain_transfers_and_approvals_not_mislabeled_as_bridges(monkeypatch):
+    from ingestion.worker import normalize_transaction
+
+    bridge_addr = "0x" + "99" * 20
+    monkeypatch.setenv("VALIGUARD_BRIDGE_CONTRACTS", bridge_addr)
+
+    # Plain 1 QIE transfer
+    plain_payment = normalize_transaction({
+        "hash": "0xplain1",
+        "from": "0x" + "11" * 20,
+        "to": "0x" + "22" * 20,
+        "value": hex(10**18),
+        "input": "0x",
+        "chainId": "0x7c6",  # 1990 (QIE)
+        "blockNumber": "0x10",
+    })
+    assert plain_payment["source_chain"] == "QIE Native Transfer"
+    assert "Bridge" not in plain_payment["source_chain"]
+
+    # Standard ERC-20 approve()
+    approval_tx = normalize_transaction({
+        "hash": "0xapprove1",
+        "from": "0x" + "11" * 20,
+        "to": "0x" + "33" * 20,
+        "value": "0x0",
+        "input": "0x095ea7b3" + "0" * 128,
+        "chainId": "0x7c6",
+        "blockNumber": "0x11",
+    })
+    assert approval_tx["source_chain"] == "QIE ERC-20 Approval"
+    assert "Bridge" not in approval_tx["source_chain"]
+
+    # Verified bridge contract
+    bridge_tx = normalize_transaction({
+        "hash": "0xbridge1",
+        "from": "0x" + "11" * 20,
+        "to": bridge_addr,
+        "value": hex(2 * 10**18),
+        "input": "0x",
+        "chainId": "0x7c6",
+        "blockNumber": "0x12",
+    })
+    assert bridge_tx["source_chain"] == "QIE Bridge Contract"
+    assert bridge_tx["bridge_address"] == bridge_addr
+
+
+def test_cosmos_multimsg_detects_secondary_ibc_and_explorer_keeps_multiple_transfers(monkeypatch):
+    from ingestion.worker import normalize_transaction
+    from qie_node_manager import QIENodeManager
+
+    # Cosmos tx with MsgSend first and MsgTransfer (IBC) second
+    multi_msg_cosmos = {
+        "hash": "0xmultimsg",
+        "msgs": [
+            {
+                "@type": "/cosmos.bank.v1beta1.MsgSend",
+                "from_address": "qie1fee",
+                "to_address": "qie1collector",
+                "amount": [{"amount": "1000", "denom": "uqie"}],
+            },
+            {
+                "@type": "/ibc.applications.transfer.v1.MsgTransfer",
+                "sender": "qie1bridger",
+                "receiver": "cosmos1dest",
+                "source_channel": "channel-7",
+                "token": {"amount": "5000000", "denom": "uqie"},
+            },
+        ],
+    }
+    norm = normalize_transaction({"_raw_entry": json.dumps(multi_msg_cosmos)})
+    assert norm["sender"] == "qie1bridger"
+    assert norm["receiver"] == "cosmos1dest"
+    assert norm["destination_chain"] == "IBC (channel-7)"
+    assert pytest.approx(norm["value"], rel=1e-6) == 5.0
+
+    # Explorer returning two token transfers sharing the same tx_hash
+    transfers = [
+        {
+            "tx_hash": "0xsharedhash",
+            "log_index": 2,
+            "from": {"hash": "0x11"},
+            "to": {"hash": "0x22"},
+            "token": {"symbol": "USDC", "address_hash": "0xusdc", "decimals": 6},
+            "total": {"value": "1000000", "decimals": 6},
+            "block_number": 50,
+        },
+        {
+            "tx_hash": "0xsharedhash",
+            "log_index": 5,
+            "from": {"hash": "0x22"},
+            "to": {"hash": "0x33"},
+            "token": {"symbol": "WETH", "address_hash": "0xweth", "decimals": 18},
+            "total": {"value": str(2 * 10**18), "decimals": 18},
+            "block_number": 50,
+        },
+    ]
+
+    def fake_get(url, **kwargs):
+        payload = {"items": transfers} if url.endswith("/token-transfers") else {"items": []}
+        return SimpleNamespace(ok=True, json=lambda: payload)
+
+    monkeypatch.setattr("qie_node_manager.requests.get", fake_get)
+    results = QIENodeManager().get_explorer_recent_transactions(limit=10)
+    assert len(results) == 2
+    assert results[0]["hash"] == "0xsharedhash"
+    assert results[1]["hash"] == "0xsharedhash#log5"
+
+
+def test_missing_receipts_stay_pending_and_checkpoints_resume_across_restarts(tmp_path):
+    from database.db import DatabaseConfig, DatabaseManager
+    from ingestion.worker import IngestionWorker
+    from qie_node_manager import QIENodeManager
+    from test_alert_thresholds import FixedScoreModel
+
+    # 1. Distinguish empty vs unavailable EVM mempool
+    nm = QIENodeManager(evm_rpc_url="http://localhost:8545")
+    nm.evm_rpc_call = Mock(return_value=None)
+    assert nm.get_evm_pending_transactions_status()["available"] is False
+    nm.evm_rpc_call = Mock(side_effect=[{"transactions": []}, None])
+    empty_status = nm.get_evm_pending_transactions_status()
+    assert empty_status["available"] is True and empty_status["count"] == 0
+
+    # 2. Missing receipts after max retries remain pending (never falsely confirmed)
+    db = DatabaseManager(DatabaseConfig(f"sqlite:///{tmp_path / 'cp.db'}"))
+    db.init_db()
+    checkpoint_file = tmp_path / "checkpoint.json"
+
+    def make_block(h):
+        return {"found": True, "height": h, "transactions": [{"hash": f"0xblk{h}"}]}
+
+    node = SimpleNamespace(
+        get_evm_latest_block=lambda **_: make_block(200),
+        get_evm_block_by_number=lambda h, **_: make_block(h),
+        get_evm_transaction_receipt=lambda *args, **kwargs: None,
+    )
+    worker1 = IngestionWorker(
+        node_manager=node,
+        db_manager=db,
+        anomaly_model=FixedScoreModel(),
+        checkpoint_path=str(checkpoint_file),
+    )
+    assert list(worker1._fetch_evm_latest_block_txs()) == []  # retry 1
+    assert list(worker1._fetch_evm_latest_block_txs()) == []  # retry 2
+    yielded = list(worker1._fetch_evm_latest_block_txs())     # retry 3 -> pending
+    assert len(yielded) == 1
+    assert yielded[0]["status"] == "pending"
+    assert checkpoint_file.exists()
+
+    # 3. Fresh worker resumes from saved checkpoint (block 201..203) without skipping
+    node_after_restart = SimpleNamespace(
+        get_evm_latest_block=lambda **_: make_block(203),
+        get_evm_block_by_number=lambda h, **_: make_block(h),
+    )
+    worker2 = IngestionWorker(
+        node_manager=node_after_restart,
+        db_manager=db,
+        anomaly_model=FixedScoreModel(),
+        checkpoint_path=str(checkpoint_file),
+    )
+    resumed_heights = [tx["height"] for tx in worker2._fetch_evm_latest_block_txs()]
+    assert resumed_heights == [201, 202, 203]
+
+
+# --- 4. Unscored Socket Events & FR1 Orchestration Honesty ---
+
+def test_socket_emits_unscored_payload_with_delivery_timestamp(tmp_path):
+    import app as app_module
+    from auth.jwt_auth import create_token
+
+    sock = app_module.socketio.test_client(
+        app_module.app, auth={"token": create_token("0x" + "1" * 40)}
+    )
+    sock.get_received()
+    app_module.socket_manager.emit_transaction({
+        "tx_hash": "0xunscoredws",
+        "anomaly_score": None,
+        "model_unavailable": True,
+        "status": "pending",
+    })
+    received = sock.get_received()
+    assert [e["name"] for e in received] == ["new_transaction"]
+    payload = received[0]["args"][0]
+    assert payload["model_unavailable"] is True
+    assert payload["severity"] is None
+    assert isinstance(payload["emitted_at_ms"], int)
+
+
+def test_fr1_docker_entrypoint_and_validator_registration_honesty(tmp_path):
+    from qie_setup_manager import NodeConfig, QIESetupManager
+    from qie_validator_manager import QIEValidatorManager, ValidatorConfig
+
+    cfg = NodeConfig(qie_home=str(tmp_path / "home"))
+    setup_mgr = QIESetupManager(cfg)
+    dockerfile = tmp_path / "Dockerfile.qie"
+    assert setup_mgr.generate_dockerfile(str(dockerfile))
+    content = dockerfile.read_text(encoding="utf-8")
+    assert "qied init" in content
+    assert "qie-entrypoint.sh" in content
+    assert "minimum-gas-prices" in content
+
+    val_mgr = QIEValidatorManager(ValidatorConfig(qie_home=str(tmp_path / "val")))
+    with patch.object(val_mgr, "get_validator_pubkey", return_value={"@type": "ed25519", "key": "abc"}), \
+         patch.object(val_mgr, "create_validator_json", return_value=True), \
+         patch.object(val_mgr, "register_validator", return_value=True), \
+         patch.object(val_mgr, "verify_validator", return_value=None), \
+         patch("qie_validator_manager.time.sleep", lambda *_: None):
+        assert val_mgr.run_full_registration() is False

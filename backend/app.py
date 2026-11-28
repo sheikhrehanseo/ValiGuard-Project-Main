@@ -6,20 +6,20 @@ Features:
 - QIE node status and validation endpoints (Tendermint RPC & Standard EVM RPC)
 - Bridge transaction validation and anomaly detection
 - Analytics and performance metrics
-- Authentication and rate limiting
+- Web3 JWT authentication, opt-in operator authorization, and rate limiting
 - Structured logging and error handling
 """
 
+import json
+import logging
 import os
 import sys
-import json
-import time
-import logging
 import threading
-from datetime import datetime, timedelta
-from functools import wraps
-from typing import Dict, Any, Optional, List
+import time
 from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+from functools import wraps
+from typing import Any, Dict, List, Optional
 
 # Ensure both repo root and backend/ are on sys.path so imports like
 # `from database` and `from backend.qie_node_manager` resolve regardless of how the app is launched.
@@ -30,9 +30,9 @@ if _BACKEND_DIR not in sys.path:
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-from flask import Flask, request, jsonify
+from flask import Flask, jsonify, request
 from flask_cors import CORS
-from pydantic import BaseModel, ValidationError, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from pythonjsonlogger import jsonlogger
 import requests
 from sqlalchemy import func
@@ -43,39 +43,39 @@ from sqlalchemy.orm import joinedload, selectinload
 from backend.qie_node_manager import QIENodeManager
 
 # Import ML anomaly model (Task 5.2 — Isolation Forest Pipeline)
-from ml.anomaly_model import get_model, AnomalyModel
+from ml.anomaly_model import AnomalyModel, get_model
 
 # Import database layer (Phase 1 — Database Wiring)
 from database import (
-    DatabaseManager,
-    DatabaseConfig,
-    Bridge,
-    BridgeStatus,
-    Transaction,
-    TransactionStatus,
-    AnomalyDetection,
-    SeverityLevel,
-    Validator,
     Alert,
     AlertType,
+    AnomalyDetection,
+    Bridge,
+    BridgeStatus,
+    DatabaseConfig,
+    DatabaseManager,
+    SeverityLevel,
+    Transaction,
+    TransactionStatus,
+    Validator,
 )
 
 # Import ingestion worker (Task 5.3 — Continuous Background Ingestion)
 from ingestion.worker import IngestionWorker
 
-# Web3 auth (UC-01 — nonce → signature → JWT)
-from auth.jwt_auth import require_auth
+# Web3 auth (UC-01 — nonce -> signature -> JWT + operator guard)
+from auth.jwt_auth import require_auth, require_operator
 from auth.routes import register_auth_routes
 
 # Canonical 4-tier severity scale (single source of truth)
+from core.scoring import _truncate_text, score_and_persist_transaction
 from core.severity import (
     ALERTING_TIERS,
+    SEVERITY_THRESHOLDS,
     SEVERITY_TIERS,
     is_alerting_severity,
-    SEVERITY_THRESHOLDS,
     severity_from_score as _canonical_severity_from_score,
 )
-from core.scoring import score_and_persist_transaction, _truncate_text
 from socket_manager import SocketManager
 
 # ===== CONFIGURATION =====
@@ -91,14 +91,35 @@ socket_manager = SocketManager(app)
 socketio = socket_manager.socketio
 
 
+# Configuration
+API_KEY = os.getenv("VALIGUARD_API_KEY", "dev-key-change-in-production")
+RATE_LIMIT = int(os.getenv("VALIGUARD_RATE_LIMIT", "1000"))  # requests per minute
+DB_PATH = os.getenv("DB_PATH", "./data/valiguard.db")
+ALERT_EMAIL = os.getenv("ALERT_EMAIL", "admin@valiguard.ai")
+WEBHOOK_URL = (
+    os.getenv("VALIGUARD_ALERT_WEBHOOK_URL", "").strip()
+    or os.getenv("WEBHOOK_URL", "").strip()
+)
+
+
+def _get_webhook_url() -> str:
+    """Resolve alert webhook URL honoring VALIGUARD_ALERT_WEBHOOK_URL and WEBHOOK_URL."""
+    return (
+        WEBHOOK_URL
+        or os.getenv("VALIGUARD_ALERT_WEBHOOK_URL", "").strip()
+        or os.getenv("WEBHOOK_URL", "").strip()
+    )
+
+
 def _dispatch_webhook(payload: Dict[str, Any]) -> None:
-    """Fire configured WEBHOOK_URL asynchronously on a non-blocking daemon thread."""
-    if not WEBHOOK_URL:
+    """Fire configured alert webhook asynchronously on a non-blocking daemon thread."""
+    target_url = _get_webhook_url()
+    if not target_url:
         return
 
     def _post():
         try:
-            requests.post(WEBHOOK_URL, json=payload, timeout=5)
+            requests.post(target_url, json=payload, timeout=5)
         except Exception as exc:  # noqa: BLE001
             logger.error(f"Webhook error: {exc}")
 
@@ -113,7 +134,8 @@ def _emit_transaction_events(tx: Dict[str, Any]) -> None:
     if (
         tx.get("alert_id") is not None
         and not tx.get("is_resolved")
-        and is_alerting_severity(str(tx.get("severity") or "low"))
+        and tx.get("severity")
+        and is_alerting_severity(str(tx.get("severity")))
     ):
         _dispatch_webhook({
             "event": "new_alert",
@@ -122,30 +144,23 @@ def _emit_transaction_events(tx: Dict[str, Any]) -> None:
             "severity": tx.get("severity"),
             "anomaly_score": tx.get("anomaly_score"),
             "reason": tx.get("reason"),
+            "initial_reason": tx.get("initial_reason") or tx.get("reason"),
             "timestamp": tx.get("alert_created_at") or tx.get("timestamp"),
         })
-
-
-# Configuration
-API_KEY = os.getenv("VALIGUARD_API_KEY", "dev-key-change-in-production")
-RATE_LIMIT = int(os.getenv("VALIGUARD_RATE_LIMIT", "1000"))  # requests per minute
-DB_PATH = os.getenv("DB_PATH", "./data/valiguard.db")
-ALERT_EMAIL = os.getenv("ALERT_EMAIL", "admin@valiguard.ai")
-WEBHOOK_URL = os.getenv("WEBHOOK_URL", "")
 
 
 # ===== LOGGING SETUP =====
 def setup_logging():
     """Configure JSON structured logging."""
-    logger = logging.getLogger()
-    logger.setLevel(logging.INFO)
-    
+    root_logger = logging.getLogger()
+    root_logger.setLevel(logging.INFO)
+
     json_handler = logging.StreamHandler()
     json_formatter = jsonlogger.JsonFormatter()
     json_handler.setFormatter(json_formatter)
-    logger.addHandler(json_handler)
-    
-    return logger
+    root_logger.addHandler(json_handler)
+
+    return root_logger
 
 
 logger = setup_logging()
@@ -187,13 +202,13 @@ def require_api_key(f):
     @wraps(f)
     def decorated_function(*args, **kwargs):
         api_key = request.headers.get("X-API-Key") or request.args.get("api_key")
-        
+
         if not api_key or api_key != API_KEY:
             logger.warning(f"Invalid API key attempt from {request.remote_addr}")
             return jsonify({"error": "Unauthorized", "code": "INVALID_API_KEY"}), 401
-        
+
         return f(*args, **kwargs)
-    
+
     return decorated_function
 
 
@@ -202,21 +217,25 @@ def rate_limit(f):
     @wraps(f)
     def decorated_function(*args, **kwargs):
         client_id = request.remote_addr
-        
+
         if not check_rate_limit(client_id):
             logger.warning(f"Rate limit exceeded for {client_id}")
             return jsonify({"error": "Rate limit exceeded", "code": "RATE_LIMIT"}), 429
-        
+
         return f(*args, **kwargs)
-    
+
     return decorated_function
 
 
 # ===== PYDANTIC MODELS =====
+def _utc_now_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 class ResponseWrapper(BaseModel):
     """Standard API response wrapper."""
     success: bool
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
+    timestamp: datetime = Field(default_factory=_utc_now_naive)
     request_id: str
     data: Optional[Dict[str, Any]] = None
     error: Optional[str] = None
@@ -242,7 +261,7 @@ class BroadcastTransactionRequest(BaseModel):
     to_address: str
     amount: float = Field(gt=0)
     memo: Optional[str] = None
-    
+
     @field_validator("tx_type")
     @classmethod
     def validate_tx_type(cls, v):
@@ -256,7 +275,7 @@ class AnomalyReportRequest(BaseModel):
     transaction_hash: str
     severity: str
     reason: str
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
+    timestamp: datetime = Field(default_factory=_utc_now_naive)
 
     @field_validator("severity")
     @classmethod
@@ -277,7 +296,7 @@ class ValidationRequest(BaseModel):
     amount: float = Field(gt=0)
     sender: Optional[str] = None
     receiver: Optional[str] = None
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
+    timestamp: datetime = Field(default_factory=_utc_now_naive)
 
 
 # ===== UTILITY FUNCTIONS =====
@@ -290,9 +309,9 @@ def success_response(data: Any, request_id: str) -> Dict[str, Any]:
     """Create success response."""
     return {
         "success": True,
-        "timestamp": datetime.utcnow().isoformat(),
+        "timestamp": _utc_now_naive().isoformat(),
         "request_id": request_id,
-        "data": data
+        "data": data,
     }
 
 
@@ -300,10 +319,10 @@ def error_response(message: str, code: str, request_id: str, status_code: int = 
     """Create error response."""
     response = {
         "success": False,
-        "timestamp": datetime.utcnow().isoformat(),
+        "timestamp": _utc_now_naive().isoformat(),
         "request_id": request_id,
         "error": message,
-        "code": code
+        "code": code,
     }
     return jsonify(response), status_code
 
@@ -338,8 +357,6 @@ register_auth_routes(app)
 
 def _start_node_status_broadcaster(interval: float = 10.0) -> None:
     """Broadcast node health over the WebSocket feed every `interval` seconds."""
-    import threading
-
     def _broadcast():
         while True:
             try:
@@ -392,20 +409,57 @@ def severity_enum(severity_str: str) -> SeverityLevel:
     return mapping.get(severity_str, SeverityLevel.LOW)
 
 
+_NON_BRIDGE_ROUTE_LABELS = frozenset({
+    "qie",
+    "qie native transfer",
+    "qie smart contract",
+    "qie erc-20 transfer",
+    "qie erc-20 approval",
+    "qiedex liquidity pool",
+    "unknown",
+})
+
+
+def _is_verified_bridge_route(chain_label: Optional[str], registered_chains: set[str]) -> bool:
+    """Return True if a route corresponds to a registered bridge, IBC channel, or cross-chain source."""
+    if not chain_label:
+        return False
+    lower = chain_label.strip().lower()
+    if lower in registered_chains:
+        return True
+    if lower in _NON_BRIDGE_ROUTE_LABELS:
+        return False
+    if lower.startswith("contract ") or lower.startswith("smart contract") or lower.startswith("token contract"):
+        return False
+    if lower.endswith(" token transfer"):
+        return False
+    if "bridge" in lower or lower.startswith("ibc"):
+        return True
+    if lower in {"ethereum", "bsc", "polygon", "avalanche", "arbitrum", "optimism", "cosmos"}:
+        return True
+    return False
+
+
 def _compute_bridge_analytics(session) -> Dict[str, Any]:
     """
     Aggregate real bridge counts and cross-chain route telemetry from the
-    Bridge and Transaction tables.
+    Bridge and Transaction tables without inflating active_bridges with plain
+    native transfers or generic contract calls.
     """
-    bridges_total = int(session.query(Bridge).count() or 0)
-    active_bridges = int(session.query(Bridge).filter(
-        Bridge.status == BridgeStatus.ACTIVE
-    ).count() or 0)
+    bridges_rows = session.query(Bridge).all()
+    bridges_total = len(bridges_rows)
+    active_registered_bridges = sum(
+        1 for b in bridges_rows if b.status == BridgeStatus.ACTIVE
+    )
+    registered_chains = {
+        (b.chain_name or "QIE").strip().lower()
+        for b in bridges_rows
+        if b.status == BridgeStatus.ACTIVE
+    }
 
     route_map: Dict[str, Dict[str, Any]] = {}
 
-    # 1. Include registered Bridge entities
-    for b in session.query(Bridge).all():
+    for b in bridges_rows:
         chain = b.chain_name or "QIE"
         entry = route_map.setdefault(chain, {
             "chain": chain,
@@ -413,11 +467,12 @@ def _compute_bridge_analytics(session) -> Dict[str, Any]:
             "transactions": 0,
             "volume": 0.0,
             "flagged": 0,
+            "is_verified_bridge": True,
         })
         if b.status == BridgeStatus.ACTIVE:
             entry["status"] = "active"
+            entry["is_verified_bridge"] = True
 
-    # 2. Aggregate cross-chain Transaction activity by source/destination chain
     tx_rows = session.query(
         Transaction.source_chain,
         Transaction.destination_chain,
@@ -440,12 +495,14 @@ def _compute_bridge_analytics(session) -> Dict[str, Any]:
             "transactions": 0,
             "volume": 0.0,
             "flagged": 0,
+            "is_verified_bridge": _is_verified_bridge_route(chain_label, registered_chains),
         })
         entry["transactions"] += int(count or 0)
         if asset_symbol == "QIE" and asset_address is None:
             entry["volume"] = round(entry["volume"] + float(total_val or 0.0), 2)
         entry.setdefault("asset_volumes", []).append({
-            "symbol": asset_symbol, "address": asset_address,
+            "symbol": asset_symbol,
+            "address": asset_address,
             "volume": float(total_val or 0.0),
         })
 
@@ -454,7 +511,7 @@ def _compute_bridge_analytics(session) -> Dict[str, Any]:
         Transaction.destination_chain,
         func.count(Transaction.id),
     ).filter(
-        Transaction.is_flagged == True
+        Transaction.is_flagged == True  # noqa: E712
     ).group_by(
         Transaction.source_chain,
         Transaction.destination_chain,
@@ -467,13 +524,14 @@ def _compute_bridge_analytics(session) -> Dict[str, Any]:
 
     bridge_routes: List[Dict[str, Any]] = sorted(
         route_map.values(),
-        key=lambda item: (item["transactions"], item["volume"]),
+        key=lambda item: (item["is_verified_bridge"], item["transactions"], item["volume"]),
         reverse=True,
     )
 
-    effective_active_bridges = (
-        len(bridge_routes) if len(bridge_routes) > 0 else active_bridges
+    verified_routes_count = sum(
+        1 for item in bridge_routes if item.get("is_verified_bridge")
     )
+    effective_active_bridges = max(active_registered_bridges, verified_routes_count)
 
     return {
         "bridges_total": bridges_total,
@@ -488,8 +546,9 @@ def health():
     """Health check endpoint."""
     return jsonify({
         "status": "ok",
-        "timestamp": datetime.utcnow().isoformat(),
-        "service": "valiguard-api"
+        "timestamp": _utc_now_naive().isoformat(),
+        "service": "valiguard-api",
+        "model_loaded": anomaly_model.is_loaded(),
     }), 200
 
 
@@ -514,10 +573,10 @@ def serve_dashboard():
 def get_qie_node_status():
     """Get QIE node status."""
     request_id = generate_request_id()
-    
+
     try:
         telemetry = _fetch_node_telemetry()
-        
+
         data = {
             "node": {
                 "online": telemetry.get("online", False),
@@ -526,20 +585,26 @@ def get_qie_node_status():
                 "syncing": not telemetry.get("synced", False),
                 "rpc_url": qie_manager.rpc_url,
                 "evm_rpc_url": getattr(qie_manager, "evm_rpc_url", "http://localhost:8545"),
-                "chain_id": qie_manager.chain_id
+                "chain_id": qie_manager.chain_id,
             },
+            "model_loaded": anomaly_model.is_loaded(),
+            "feed_health": (
+                dict(ingestion_worker.feed_health)
+                if ingestion_worker is not None and hasattr(ingestion_worker, "feed_health")
+                else None
+            ),
             "response": {
                 "node_info": {"moniker": telemetry.get("moniker", "")},
                 "sync_info": {
                     "latest_block_height": telemetry.get("block_height", 0),
                     "catching_up": not telemetry.get("synced", False),
                 },
-            }
+            },
         }
-        
+
         logger.info(f"QIE node status check: {telemetry}")
         return jsonify(success_response(data, request_id)), 200
-    
+
     except Exception as e:
         logger.error(f"Error getting QIE node status: {e}")
         return error_response(str(e), "QIE_NODE_ERROR", request_id)
@@ -574,21 +639,21 @@ def get_validator_info():
     """Get validator information."""
     request_id = generate_request_id()
     validator_address = request.args.get("address")
-    
+
     if not validator_address:
         return error_response("Validator address required", "MISSING_ADDRESS", request_id)
-    
+
     try:
         info = qie_manager.get_validator_info(validator_address)
-        
+
         data = {
             "address": validator_address,
             "found": info.get("found", False),
-            "details": info.get("data", {})
+            "details": info.get("data", {}),
         }
-        
+
         return jsonify(success_response(data, request_id)), 200
-    
+
     except Exception as e:
         logger.error(f"Error getting validator info: {e}")
         return error_response(str(e), "VALIDATOR_ERROR", request_id)
@@ -599,19 +664,19 @@ def get_validator_info():
 def query_account_balance(address):
     """Query account balance on QIE."""
     request_id = generate_request_id()
-    
+
     try:
         balance = qie_manager.query_balance(address)
-        
+
         data = {
             "address": address,
             "balance": balance.get("balance", "0"),
             "denom": balance.get("denom", "aqie"),
-            "success": balance.get("success", False)
+            "success": balance.get("success", False),
         }
-        
+
         return jsonify(success_response(data, request_id)), 200
-    
+
     except Exception as e:
         logger.error(f"Error querying balance: {e}")
         return error_response(str(e), "BALANCE_QUERY_ERROR", request_id)
@@ -652,7 +717,7 @@ def broadcast_qie_transaction():
         validated, error = validate_request_data(payload, BroadcastTransactionRequest)
         if error:
             return error
-        
+
         tx_dict = {
             "type": "cosmos-sdk/StdTx",
             "value": {
@@ -661,19 +726,19 @@ def broadcast_qie_transaction():
                     "value": {
                         "from_address": validated.from_address,
                         "to_address": validated.to_address,
-                        "amount": [{"denom": "aqie", "amount": str(int(validated.amount * 1_000_000))}]
-                    }
+                        "amount": [{"denom": "aqie", "amount": str(int(validated.amount * 1_000_000))}],
+                    },
                 }],
                 "fee": {"amount": [{"denom": "aqie", "amount": "5000"}], "gas": "200000"},
                 "signatures": [],
-                "memo": validated.memo or ""
-            }
+                "memo": validated.memo or "",
+            },
         }
-        
+
         result = qie_manager.broadcast_transaction(tx_dict)
         logger.info(f"Transaction broadcast: {result.get('hash')}")
         return jsonify(success_response(result, request_id)), 200
-    
+
     except Exception as e:
         logger.error(f"Error broadcasting transaction: {e}")
         return error_response(str(e), "BROADCAST_ERROR", request_id)
@@ -686,16 +751,21 @@ def broadcast_qie_transaction():
 def validate_cross_chain():
     """Validate cross-chain transaction."""
     request_id = generate_request_id()
-    
+
     try:
         validated, error = validate_request_data(request.json, ValidationRequest)
         if error:
             return error
-        
+
         try:
             with db_manager.get_session() as session:
                 if session.query(Transaction.id).filter_by(tx_hash=validated.transaction_hash).first():
-                    return error_response("Transaction already ingested; use its stored score", "DUPLICATE_TX_HASH", request_id, 409)
+                    return error_response(
+                        "Transaction already ingested; use its stored score",
+                        "DUPLICATE_TX_HASH",
+                        request_id,
+                        409,
+                    )
                 result = score_and_persist_transaction(
                     session=session,
                     anomaly_model=anomaly_model,
@@ -709,7 +779,10 @@ def validate_cross_chain():
                     status=TransactionStatus.PENDING,
                 )
                 score_result = result["score"]
-                model_available = not score_result.get("model_unavailable") and score_result.get("risk_score") is not None
+                model_available = (
+                    not score_result.get("model_unavailable")
+                    and score_result.get("risk_score") is not None
+                )
                 is_valid = (not is_alerting_severity(score_result["severity"])) if model_available else None
                 session.flush()
                 tx_dict = result["transaction"].to_dict()
@@ -725,7 +798,7 @@ def validate_cross_chain():
 
         anomaly_score_100 = score_result["risk_score"]
         confidence = score_result["confidence"]
-        severity = score_result["severity"]
+        severity = score_result["severity"] if model_available else None
         _emit_transaction_events({
             **tx_dict,
             "transaction_id": tx_id,
@@ -733,7 +806,9 @@ def validate_cross_chain():
             "risk_score": anomaly_score_100,
             "severity": severity,
             "reason": score_result.get("reason"),
+            "initial_reason": score_result.get("initial_reason"),
             "inference_latency_ms": score_result.get("inference_latency_ms"),
+            "model_unavailable": not model_available,
         })
 
         data = {
@@ -748,16 +823,20 @@ def validate_cross_chain():
             "severity": severity,
             "transaction_id": tx_id,
             "alert_id": alert_id,
-            "timestamp": datetime.utcnow().isoformat()
+            "timestamp": _utc_now_naive().isoformat(),
         }
-        
+
         logger.info(f"Transaction validated and persisted: {data}")
         if not model_available:
             body = success_response(data, request_id)
-            body.update(success=False, code="MODEL_UNAVAILABLE", error="Validation is unavailable until the model can score this transaction")
+            body.update(
+                success=False,
+                code="MODEL_UNAVAILABLE",
+                error="Validation is unavailable until the model can score this transaction",
+            )
             return jsonify(body), 503
         return jsonify(success_response(data, request_id)), 200
-    
+
     except Exception as e:
         logger.error(f"Error validating transaction: {e}")
         return error_response(str(e), "VALIDATION_ERROR", request_id)
@@ -769,18 +848,23 @@ def validate_cross_chain():
 def get_anomaly_score():
     """Get ML anomaly score for transaction."""
     request_id = generate_request_id()
-    
+
     try:
         tx_data = request.json
-        
+
         if not tx_data or "transaction_hash" not in tx_data:
             return error_response("Transaction hash required", "MISSING_FIELD", request_id)
 
         with db_manager.get_session() as session:
             if session.query(Transaction.id).filter_by(tx_hash=tx_data["transaction_hash"]).first():
-                return error_response("Transaction already ingested; use its stored score", "DUPLICATE_TX_HASH", request_id, 409)
+                return error_response(
+                    "Transaction already ingested; use its stored score",
+                    "DUPLICATE_TX_HASH",
+                    request_id,
+                    409,
+                )
 
-        if ingestion_worker is not None:
+        if ingestion_worker is not None and ingestion_worker.db_manager is db_manager:
             raw_payload = {
                 "hash": tx_data["transaction_hash"],
                 "source_chain": tx_data.get("source_chain", "QIE"),
@@ -812,16 +896,18 @@ def get_anomaly_score():
                 "transaction_hash": normalized["tx_hash"],
                 "anomaly_score": normalized["anomaly_score"],
                 "severity": normalized["severity"],
+                "model_available": not normalized.get("model_unavailable", False),
                 "model_confidence": normalized.get("confidence"),
                 "inference_latency_ms": normalized.get("inference_latency_ms"),
                 "reason": normalized.get("reason"),
+                "initial_reason": normalized.get("initial_reason"),
                 "transaction_id": transaction_id,
                 "alert_id": normalized.get("alert_id"),
-                "timestamp": datetime.utcnow().isoformat(),
+                "timestamp": _utc_now_naive().isoformat(),
             }
             logger.info(f"Anomaly score calculated and persisted: {data}")
             return jsonify(success_response(data, request_id)), 200
-        
+
         try:
             with db_manager.get_session() as session:
                 result = score_and_persist_transaction(
@@ -835,7 +921,7 @@ def get_anomaly_score():
                     value=float(tx_data.get("amount", tx_data.get("value", 0.0)) or 0.0),
                     sender=tx_data.get("sender", tx_data.get("from_address", "unknown")),
                     receiver=tx_data.get("receiver", tx_data.get("to_address", "unknown")),
-                    timestamp=datetime.utcnow(),
+                    timestamp=_utc_now_naive(),
                     status=TransactionStatus.PENDING,
                 )
                 tx_dict = result["transaction"].to_dict()
@@ -851,8 +937,9 @@ def get_anomaly_score():
 
         score_result = result["score"]
         raw_risk = score_result.get("risk_score")
+        model_unavailable = bool(score_result.get("model_unavailable") or raw_risk is None)
         anomaly_score_100 = float(raw_risk) if raw_risk is not None else None
-        severity = score_result["severity"]
+        severity = score_result["severity"] if not model_unavailable else None
         confidence = score_result["confidence"]
         reason = score_result["reason"]
         _emit_transaction_events({
@@ -862,24 +949,28 @@ def get_anomaly_score():
             "risk_score": anomaly_score_100,
             "severity": severity,
             "reason": reason,
+            "initial_reason": score_result.get("initial_reason"),
             "inference_latency_ms": score_result.get("inference_latency_ms"),
+            "model_unavailable": model_unavailable,
         })
-        
+
         data = {
             "transaction_hash": tx_data.get("transaction_hash"),
             "anomaly_score": round(anomaly_score_100, 2) if anomaly_score_100 is not None else None,
             "severity": severity,
+            "model_available": not model_unavailable,
             "model_confidence": confidence,
             "reason": reason,
+            "initial_reason": score_result.get("initial_reason"),
             "transaction_id": tx_id,
             "alert_id": alert_id,
             "inference_latency_ms": score_result.get("inference_latency_ms"),
-            "timestamp": datetime.utcnow().isoformat()
+            "timestamp": _utc_now_naive().isoformat(),
         }
-        
+
         logger.info(f"Anomaly score calculated and persisted: {data}")
         return jsonify(success_response(data, request_id)), 200
-    
+
     except Exception as e:
         logger.error(f"Error calculating anomaly score: {e}")
         return error_response(str(e), "ANOMALY_ERROR", request_id)
@@ -961,15 +1052,25 @@ def get_transaction_history():
                 key=lambda det: det.detected_at or datetime.min,
                 default=None,
             )
+            features_dict = (
+                latest_anomaly.features_used
+                if latest_anomaly and isinstance(latest_anomaly.features_used, dict)
+                else {}
+            )
             item["reason"] = latest_anomaly.reason if latest_anomaly else None
+            item["initial_reason"] = (
+                features_dict.get("initial_reason")
+                or (latest_anomaly.reason if latest_anomaly else None)
+            )
             item["model_confidence"] = latest_anomaly.confidence if latest_anomaly else None
+            item["model_unavailable"] = tx.anomaly_score is None
             history.append(item)
 
     data = {
         "total": total,
         "limit": limit,
         "offset": offset,
-        "transactions": history
+        "transactions": history,
     }
 
     return jsonify(success_response(data, request_id)), 200
@@ -981,20 +1082,20 @@ def get_transaction_history():
 def send_anomaly_alert():
     """Send anomaly alert."""
     request_id = generate_request_id()
-    
+
     try:
         validated, error = validate_request_data(request.json, AnomalyReportRequest)
         if error:
             return error
-        
+
         alert_data = {
             "transaction_hash": validated.transaction_hash,
             "severity": validated.severity,
             "reason": validated.reason,
-            "timestamp": datetime.utcnow().isoformat(),
-            "request_id": request_id
+            "timestamp": _utc_now_naive().isoformat(),
+            "request_id": request_id,
         }
-        
+
         alert_id = None
         alert_created_at = None
         tx_anomaly_score = None
@@ -1035,7 +1136,7 @@ def send_anomaly_alert():
                 request_id,
                 409,
             )
-        
+
         logger.warning(f"Alert sent and persisted (alert_id={alert_id}): {alert_data}")
 
         socket_manager.emit_alert({
@@ -1045,14 +1146,15 @@ def send_anomaly_alert():
             "severity": validated.severity,
             "anomaly_score": tx_anomaly_score,
             "reason": safe_message,
+            "initial_reason": safe_message,
             "message": safe_message,
             "is_resolved": False,
             "timestamp": alert_created_at or alert_data["timestamp"],
         })
         _dispatch_webhook({**alert_data, "alert_id": alert_id, "message": safe_message})
-        
+
         return jsonify(success_response({"alert_id": alert_id or request_id, "sent": True}, request_id)), 200
-    
+
     except Exception as e:
         logger.error(f"Error sending alert: {e}")
         return error_response(str(e), "ALERT_ERROR", request_id)
@@ -1062,7 +1164,10 @@ def _parse_alert_datetime(value: Optional[str], field_name: str) -> Optional[dat
     if not value:
         return None
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).replace(tzinfo=None)
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+        return parsed
     except ValueError as exc:
         raise ValueError(f"{field_name} must be an ISO-8601 datetime") from exc
 
@@ -1126,6 +1231,16 @@ def get_alerts():
                 key=lambda item: item.detected_at or datetime.min,
                 default=None,
             )
+            features_used = (
+                anomaly.features_used
+                if anomaly and isinstance(anomaly.features_used, dict)
+                else None
+            )
+            initial_reason = (
+                features_used.get("initial_reason")
+                if isinstance(features_used, dict)
+                else None
+            ) or (anomaly.reason if anomaly else None)
             item = alert.to_dict()
             item.update({
                 "alert_id": alert.id,
@@ -1137,9 +1252,10 @@ def get_alerts():
                 "source_chain": tx.source_chain,
                 "destination_chain": tx.destination_chain,
                 "reason": anomaly.reason if anomaly else None,
+                "initial_reason": initial_reason,
                 "anomaly_score": anomaly.anomaly_score if anomaly else tx.anomaly_score,
                 "model_confidence": anomaly.confidence if anomaly else None,
-                "features_used": anomaly.features_used if anomaly else None,
+                "features_used": features_used,
             })
             items.append(item)
 
@@ -1155,10 +1271,11 @@ def get_alerts():
 @app.route("/api/v1/alerts/<int:alert_id>/resolve", methods=["PATCH"])
 @rate_limit
 @require_auth
+@require_operator
 def resolve_alert(alert_id: int):
     """Resolve an alert and notify connected dashboards after commit."""
     request_id = generate_request_id()
-    resolved_at = datetime.utcnow()
+    resolved_at = _utc_now_naive()
     with db_manager.get_session() as session:
         alert = session.query(Alert).filter_by(id=alert_id).first()
         if alert is None:
@@ -1182,6 +1299,7 @@ def resolve_alert(alert_id: int):
 @app.route("/api/v1/alerts/resolve-bulk", methods=["POST", "PATCH"])
 @rate_limit
 @require_auth
+@require_operator
 def resolve_alerts_bulk():
     """Resolve multiple alerts in a single atomic transaction."""
     request_id = generate_request_id()
@@ -1195,7 +1313,7 @@ def resolve_alerts_bulk():
     except (ValueError, TypeError):
         return error_response("alert_ids must be integers", "INVALID_REQUEST", request_id, 400)
 
-    resolved_at = datetime.utcnow()
+    resolved_at = _utc_now_naive()
     resolved_payloads = []
     with db_manager.get_session() as session:
         alerts = (
@@ -1268,7 +1386,7 @@ def get_daily_stats():
     with db_manager.get_session() as session:
         total_transactions = int(session.query(Transaction).filter(
             Transaction.timestamp >= target_date,
-            Transaction.timestamp < next_date
+            Transaction.timestamp < next_date,
         ).count() or 0)
 
         anomalies_detected = int(session.query(AnomalyDetection).filter(
@@ -1289,7 +1407,7 @@ def get_daily_stats():
 
         avg_score_result = session.query(AnomalyDetection).filter(
             AnomalyDetection.detected_at >= target_date,
-            AnomalyDetection.detected_at < next_date
+            AnomalyDetection.detected_at < next_date,
         ).with_entities(
             func.avg(AnomalyDetection.anomaly_score)
         ).scalar()
@@ -1304,25 +1422,27 @@ def get_daily_stats():
             func.sum(Transaction.value)
         ).scalar()
         total_volume = round(float(daily_volume_result or 0.0), 2)
-        second = (func.strftime("%Y-%m-%d %H:%M:%S", Transaction.timestamp)
-                  if session.bind.dialect.name == "sqlite"
-                  else func.date_trunc("second", Transaction.timestamp))
+        second = (
+            func.strftime("%Y-%m-%d %H:%M:%S", Transaction.timestamp)
+            if session.bind.dialect.name == "sqlite"
+            else func.date_trunc("second", Transaction.timestamp)
+        )
         throughput = session.query(func.count(Transaction.id).label("count")).filter(
-            Transaction.timestamp >= target_date, Transaction.timestamp < next_date,
+            Transaction.timestamp >= target_date,
+            Transaction.timestamp < next_date,
         ).group_by(second).subquery()
         peak_tps = session.query(func.max(throughput.c.count)).scalar()
-
 
         critical_alerts = int(session.query(Alert).filter(
             Alert.created_at >= target_date,
             Alert.created_at < next_date,
-            Alert.severity == SeverityLevel.CRITICAL
+            Alert.severity == SeverityLevel.CRITICAL,
         ).count() or 0)
 
         high_alerts = int(session.query(Alert).filter(
             Alert.created_at >= target_date,
             Alert.created_at < next_date,
-            Alert.severity == SeverityLevel.HIGH
+            Alert.severity == SeverityLevel.HIGH,
         ).count() or 0)
 
         counts = dict(
@@ -1330,7 +1450,7 @@ def get_daily_stats():
                 AnomalyDetection.severity, func.count(AnomalyDetection.id)
             ).filter(
                 AnomalyDetection.detected_at >= target_date,
-                AnomalyDetection.detected_at < next_date
+                AnomalyDetection.detected_at < next_date,
             ).group_by(AnomalyDetection.severity).all()
         )
         severity_counts = {
@@ -1352,7 +1472,7 @@ def get_daily_stats():
         "open_anomalies_24h": open_anomalies_24h,
         "scored_transactions": scored_count,
         "low_risk_rate": low_risk_rate,
-        "validation_success_rate": low_risk_rate,  # Backward-compatible alias: risk screening, not chain execution.
+        "validation_success_rate": low_risk_rate,
         "avg_anomaly_score": avg_anomaly_score,
         "critical_alerts": critical_alerts,
         "high_alerts": high_alerts,
@@ -1418,7 +1538,6 @@ def _probe_node_telemetry() -> Dict[str, Any]:
         return requests.post(url, json=payload, timeout=3)
 
     try:
-        # 1. Try Tendermint /status first
         try:
             response = _post_rpc(
                 qie_manager.rpc_url,
@@ -1442,7 +1561,6 @@ def _probe_node_telemetry() -> Dict[str, Any]:
         except Exception as td_exc:
             logger.debug(f"Tendermint status probe fell back to EVM: {td_exc}")
 
-        # 2. Fallback for Public EVM JSON-RPC endpoints
         evm_url = getattr(qie_manager, "evm_rpc_url", None) or qie_manager.rpc_url
         evm_response = _post_rpc(
             evm_url,
@@ -1522,9 +1640,9 @@ def _fetch_chain_voting_power() -> Dict[str, float]:
 def get_validator_stats():
     """
     Validator stats from real sources only:
-      - DB aggregates from the validators table (all online and offline validators)
-      - Per-validator transaction/alert counts joined on Transaction.sender
-      - Live node telemetry (sync status, block height) with graceful fallback
+    - DB aggregates from the validators table (all online and offline validators)
+    - Per-validator transaction/alert counts joined on Transaction.sender
+    - Live node telemetry (sync status, block height) with graceful fallback
     """
     request_id = generate_request_id()
     chain_voting_power = _fetch_chain_voting_power()
@@ -1532,7 +1650,7 @@ def get_validator_stats():
     with db_manager.get_session() as session:
         total_validators = int(session.query(Validator).count() or 0)
         active_validators = int(session.query(Validator).filter(
-            Validator.is_active == True
+            Validator.is_active == True  # noqa: E712
         ).count() or 0)
         avg_uptime_result = session.query(
             func.avg(Validator.uptime_percentage)
@@ -1543,7 +1661,7 @@ def get_validator_stats():
         transactions_total = int(session.query(Transaction).count() or 0)
         alerts_total = int(session.query(Alert).count() or 0)
         alerts_unresolved = int(session.query(Alert).filter(
-            Alert.is_resolved == False
+            Alert.is_resolved == False  # noqa: E712
         ).count() or 0)
 
         top_validators_rows = session.query(Validator).order_by(
@@ -1698,5 +1816,10 @@ if __name__ == "__main__":
     debug = os.getenv("FLASK_ENV") == "development"
 
     logger.info(f"Starting ValiGuard AI API on port {port}")
-    socketio.run(app, host="0.0.0.0", port=port, debug=debug,
-                 allow_unsafe_werkzeug=True)
+    socketio.run(
+        app,
+        host="0.0.0.0",
+        port=port,
+        debug=debug,
+        allow_unsafe_werkzeug=True,
+    )
