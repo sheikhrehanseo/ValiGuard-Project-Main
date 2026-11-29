@@ -3,7 +3,7 @@ Feature extraction module for Isolation Forest anomaly detection.
 Extracts feature vectors from Transaction objects for ML pipeline (FR-08).
 
 Features extracted:
-- Transaction value (normalized)
+- Transaction value (normalized, strictly causal by event timestamp)
 - Frequency deviation from rolling per-sender baseline (causal, deduplicated)
 - Time-of-day/temporal patterns
 """
@@ -33,8 +33,8 @@ class FeatureExtractor:
     Extracts feature vectors from transactions for anomaly detection.
 
     Maintains rolling baseline statistics for value and frequency calculations:
-    - Excludes future timestamps (`ts <= timestamp`) so historical/out-of-order
-      scoring is strictly causal.
+    - Excludes future timestamps (`ts <= timestamp`) in both volume and
+      frequency baselines so historical/out-of-order scoring is strictly causal.
     - Deduplicates rolling updates by `tx_hash` so pending->confirmed re-scores
       count each logical transaction once.
     - Excludes unknown (`None`) values from `_value_history` so undecoded raw
@@ -54,19 +54,40 @@ class FeatureExtractor:
         # Rolling history: (timestamp, sender, value_or_none)
         self._history: deque = deque(maxlen=history_size)
         self._history_hashes: deque = deque(maxlen=history_size)
-        # Numeric-only value history for percentile normalization
+        # Numeric-only value history for percentile normalization (lockstep deques)
         self._value_history: deque = deque(maxlen=history_size)
         self._value_hashes: deque = deque(maxlen=history_size)
+        self._value_timestamps: deque = deque(maxlen=history_size)
 
-    def get_prior_values(self, tx_hash: Optional[str] = None) -> List[float]:
-        """Return historical numeric values excluding the current tx_hash if already recorded."""
-        if not tx_hash:
+    def get_prior_values(
+        self,
+        tx_hash: Optional[str] = None,
+        as_of: Optional[datetime] = None,
+    ) -> List[float]:
+        """Return historical numeric values at or before `as_of`, excluding `tx_hash`."""
+        cutoff = _as_naive_utc(as_of) if as_of is not None else None
+        use_timestamps = (
+            cutoff is not None
+            and len(self._value_timestamps) == len(self._value_history)
+        )
+        if not tx_hash and not use_timestamps:
             return list(self._value_history)
-        return [
-            val
-            for val, h in zip(self._value_history, self._value_hashes)
-            if h != tx_hash
-        ]
+
+        prior: List[float] = []
+        if use_timestamps:
+            for val, h, val_ts in zip(
+                self._value_history, self._value_hashes, self._value_timestamps
+            ):
+                if tx_hash and h == tx_hash:
+                    continue
+                if val_ts <= cutoff:
+                    prior.append(val)
+        else:
+            for val, h in zip(self._value_history, self._value_hashes):
+                if tx_hash and h == tx_hash:
+                    continue
+                prior.append(val)
+        return prior
 
     def extract_features(
         self,
@@ -116,7 +137,7 @@ class FeatureExtractor:
     def compute_value_spike_ratio(self, transaction, exclude_latest: bool = False) -> float:
         """
         Compute the unclipped ratio of the transaction's value relative to the
-        historical baseline prior to including the current transaction.
+        causal historical baseline prior to including the current transaction.
         """
         if transaction.value is None:
             return 0.0
@@ -125,7 +146,8 @@ class FeatureExtractor:
             return 0.0
 
         tx_hash = getattr(transaction, "tx_hash", None)
-        history_list = self.get_prior_values(tx_hash)
+        tx_ts = getattr(transaction, "timestamp", None)
+        history_list = self.get_prior_values(tx_hash, as_of=tx_ts)
         if exclude_latest and history_list and not tx_hash:
             prior_values = [v for v in history_list[:-1] if v > 0]
         else:
@@ -193,7 +215,10 @@ class FeatureExtractor:
             return 0.0
         value = float(transaction.value)
 
-        prior_values = self.get_prior_values(getattr(transaction, "tx_hash", None))
+        prior_values = self.get_prior_values(
+            getattr(transaction, "tx_hash", None),
+            as_of=getattr(transaction, "timestamp", None),
+        )
         if len(prior_values) < 10:
             return min(np.log1p(max(value, 0.0)) / 20.0, 1.0)
 
@@ -317,11 +342,14 @@ class FeatureExtractor:
                         for v_idx, v_hash in enumerate(self._value_hashes):
                             if v_hash == tx_hash:
                                 self._value_history[v_idx] = numeric_value
+                                if v_idx < len(self._value_timestamps):
+                                    self._value_timestamps[v_idx] = timestamp
                                 updated_val = True
                                 break
                         if not updated_val:
                             self._value_history.append(numeric_value)
                             self._value_hashes.append(tx_hash)
+                            self._value_timestamps.append(timestamp)
                     return
 
         self._history.append((timestamp, sender, numeric_value))
@@ -330,6 +358,7 @@ class FeatureExtractor:
         if numeric_value is not None:
             self._value_history.append(numeric_value)
             self._value_hashes.append(tx_hash)
+            self._value_timestamps.append(timestamp)
 
     def reset(self) -> None:
         """Clear rolling history."""
@@ -337,6 +366,7 @@ class FeatureExtractor:
         self._history_hashes.clear()
         self._value_history.clear()
         self._value_hashes.clear()
+        self._value_timestamps.clear()
 
     def get_feature_count(self) -> int:
         """Return number of features in the vector."""

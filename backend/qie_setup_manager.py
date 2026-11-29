@@ -25,6 +25,7 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
 import psutil
 import requests
@@ -114,6 +115,28 @@ class QIESetupManager:
         self.requirements = SystemRequirements()
         self.system_info = self._get_system_info()
         self.last_setup_report: Dict[str, Any] = {}
+
+    @staticmethod
+    def _is_local_url(url: Optional[str]) -> bool:
+        """Return True when a URL targets a loopback host."""
+        if not url:
+            return False
+        hostname = (urlparse(url).hostname or "").lower()
+        return hostname in {"localhost", "127.0.0.1", "::1"}
+
+    def _local_node_endpoints(self) -> Tuple[str, str]:
+        """Resolve loopback Tendermint & EVM RPC endpoints for a self-hosted node."""
+        local_rpc = (
+            self.config.rpc_endpoint
+            if self._is_local_url(self.config.rpc_endpoint)
+            else f"http://127.0.0.1:{self.config.rpc_port}"
+        )
+        local_evm = (
+            self.config.evm_rpc_endpoint
+            if self._is_local_url(self.config.evm_rpc_endpoint)
+            else "http://127.0.0.1:8545"
+        )
+        return local_rpc, local_evm
 
     def _get_disk_target(self) -> str:
         """Resolve an existing drive or mount path for psutil.disk_usage()."""
@@ -781,11 +804,15 @@ volumes:
             logger.error(f"❌ Failed to generate docker-compose.yml: {e}")
             return False
 
-    def _build_node_manager(self) -> QIENodeManager:
-        """Construct a QIENodeManager using the current NodeConfig endpoints."""
+    def _build_node_manager(
+        self,
+        rpc_url: Optional[str] = None,
+        evm_rpc_url: Optional[str] = None,
+    ) -> QIENodeManager:
+        """Construct a QIENodeManager using explicit or configured NodeConfig endpoints."""
         return QIENodeManager(
-            rpc_url=self.config.rpc_endpoint,
-            evm_rpc_url=self.config.evm_rpc_endpoint,
+            rpc_url=rpc_url or self.config.rpc_endpoint,
+            evm_rpc_url=evm_rpc_url or self.config.evm_rpc_endpoint,
             chain_id=self.config.chain_id,
             moniker=self.config.moniker,
             qie_home=self.config.qie_home,
@@ -963,16 +990,20 @@ volumes:
         wait: bool = False,
         max_attempts: int = 12,
         interval: int = 5,
+        rpc_url: Optional[str] = None,
+        evm_rpc_url: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Verify QIE RPC/EVM node health and sync state via QIENodeManager."""
-        node_mgr = self._build_node_manager()
+        target_rpc = rpc_url or self.config.rpc_endpoint
+        target_evm = evm_rpc_url or self.config.evm_rpc_endpoint
+        node_mgr = self._build_node_manager(rpc_url=target_rpc, evm_rpc_url=target_evm)
         if wait:
             sync_result = node_mgr.wait_for_sync(
                 max_attempts=max_attempts,
                 interval=interval,
             )
-            sync_result.setdefault('rpc_url', self.config.rpc_endpoint)
-            sync_result.setdefault('evm_rpc_url', self.config.evm_rpc_endpoint)
+            sync_result.setdefault('rpc_url', target_rpc)
+            sync_result.setdefault('evm_rpc_url', target_evm)
             return sync_result
 
         health = node_mgr.check_node_health()
@@ -981,9 +1012,25 @@ volumes:
             'height': health.get('height', 0),
             'message': health.get('message', ''),
             'sync_info': health.get('sync_info', {}),
-            'rpc_url': self.config.rpc_endpoint,
-            'evm_rpc_url': self.config.evm_rpc_endpoint,
+            'rpc_url': target_rpc,
+            'evm_rpc_url': target_evm,
         }
+
+    def check_local_sync(
+        self,
+        wait: bool = False,
+        max_attempts: int = 12,
+        interval: int = 5,
+    ) -> Dict[str, Any]:
+        """Verify sync strictly against the deployed local node's loopback RPC endpoints."""
+        local_rpc, local_evm = self._local_node_endpoints()
+        return self.check_remote_sync(
+            wait=wait,
+            max_attempts=max_attempts,
+            interval=interval,
+            rpc_url=local_rpc,
+            evm_rpc_url=local_evm,
+        )
 
     def start_node(self, target: str = "auto") -> bool:
         """Start the QIE node for local Linux, Docker, WSL, or verify remote RPC."""
@@ -1047,7 +1094,10 @@ volumes:
             logger.info("✅ WSL QIE node start dispatched")
             return True
 
-        result = self._build_node_manager().start_qie_node()
+        local_rpc, local_evm = self._local_node_endpoints()
+        result = self._build_node_manager(
+            rpc_url=local_rpc, evm_rpc_url=local_evm
+        ).start_qie_node()
         return bool(result.get('success'))
 
     def run_full_setup(
@@ -1063,6 +1113,10 @@ volumes:
         """
         Run complete QIE node setup and sync orchestration across local Linux,
         Docker, WSL, or remote RPC verification targets.
+
+        Self-hosted targets ('local', 'docker', 'wsl') verify synchronization
+        strictly against the deployed node's local RPC port rather than any
+        external gateway configured in QIE_RPC_URL.
         """
         resolved_target = self.resolve_target(target)
         effective_genesis_url = genesis_url or self.config.genesis_url or None
@@ -1109,17 +1163,19 @@ volumes:
             print("🐳 Generating auto-initializing Docker configuration for Linux qied container...")
             if not (self.generate_dockerfile() and self.generate_docker_compose()):
                 return False
+            local_rpc, _ = self._local_node_endpoints()
             self.last_setup_report = {
                 "target": "docker",
                 "mode": "docker_deployment",
                 "deployed_local_node": True,
+                "rpc_url": local_rpc,
                 "synced": False,
             }
             if auto_start:
                 if not self.start_node('docker'):
                     return False
                 if wait_for_sync:
-                    sync_info = self.check_remote_sync(
+                    sync_info = self.check_local_sync(
                         wait=True,
                         max_attempts=max_sync_attempts,
                         interval=sync_interval,
@@ -1134,16 +1190,18 @@ volumes:
             if not shutil.which('wsl'):
                 logger.error("❌ WSL is not available on this host; use --target docker or --target remote")
                 return False
+            local_rpc, _ = self._local_node_endpoints()
             self.last_setup_report = {
                 "target": "wsl",
                 "mode": "wsl_deployment",
                 "deployed_local_node": True,
+                "rpc_url": local_rpc,
                 "synced": False,
             }
             if auto_start and not self.start_node('wsl'):
                 return False
             if auto_start and wait_for_sync:
-                sync_info = self.check_remote_sync(
+                sync_info = self.check_local_sync(
                     wait=True,
                     max_attempts=max_sync_attempts,
                     interval=sync_interval,
@@ -1185,10 +1243,12 @@ volumes:
             logger.error("❌ Setup validation failed")
             return False
 
+        local_rpc, _ = self._local_node_endpoints()
         self.last_setup_report = {
             "target": "local",
             "mode": "local_deployment",
             "deployed_local_node": True,
+            "rpc_url": local_rpc,
             "synced": False,
         }
 
@@ -1198,7 +1258,7 @@ volumes:
                 logger.error("❌ Setup aborted: Failed to start QIE node")
                 return False
             if wait_for_sync:
-                sync_info = self.check_remote_sync(
+                sync_info = self.check_local_sync(
                     wait=True,
                     max_attempts=max_sync_attempts,
                     interval=sync_interval,

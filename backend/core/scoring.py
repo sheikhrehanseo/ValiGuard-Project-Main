@@ -60,12 +60,15 @@ def score_and_persist_transaction(
       and newly enriched fields are updated. If the model is unavailable on
       re-score, prior valid `anomaly_score` and `is_flagged` are preserved.
     - AnomalyDetection: Exactly one row per transaction, ever. On re-score, the
-      existing row is updated in place while retaining `initial_reason`,
-      `initial_score`, and `initial_severity` inside `features_used` for audit
-      provenance.
-    - Alert: If an UNRESOLVED alert exists for the transaction, its severity
-      and message are updated in place while retaining the original trigger
-      reason. If the existing alert is RESOLVED, create NO new alert.
+      existing row is updated in place while retaining the first alerting
+      trigger (`alert_trigger_reason` / `initial_reason`) inside `features_used`
+      for audit provenance.
+    - Alert: If an UNRESOLVED alert exists for the transaction and the score
+      remains alerting (Medium+), its severity and message are updated in place
+      while retaining the original trigger reason. If the score drops below the
+      alert threshold, the alert is auto-resolved while preserving its last
+      alerting severity tier (Critical/High/Medium). If the existing alert is
+      already RESOLVED, create NO new alert.
     - Reason & Message truncation: Capped at 500 characters with ellipsis.
     - Bridge association: `bridge_id` is set ONLY on a real sender/receiver
       address match against known bridges, or NULL otherwise.
@@ -248,15 +251,21 @@ def score_and_persist_transaction(
         reason = f"{reason}; {marker}" if reason else marker
     reason = _truncate_text(reason, 500)
 
-    # AnomalyDetection: exactly one row per transaction, preserving original audit provenance.
+    # AnomalyDetection: exactly one row per transaction, preserving real alert trigger provenance.
     detection = session.query(AnomalyDetection).filter_by(
         transaction_id=transaction.id
     ).first()
     if detection is None:
         initial_reason = reason
+        alert_trigger_reason = reason if flagged else None
         features_used["initial_reason"] = initial_reason
         features_used["initial_score"] = risk_score
         features_used["initial_severity"] = severity
+        features_used["alert_triggered"] = flagged
+        if alert_trigger_reason is not None:
+            features_used["alert_trigger_reason"] = alert_trigger_reason
+            features_used["alert_trigger_score"] = risk_score
+            features_used["alert_trigger_severity"] = severity
         features_used["rescore_count"] = 0
         detection = AnomalyDetection(
             transaction_id=transaction.id,
@@ -274,15 +283,56 @@ def score_and_persist_transaction(
             if isinstance(detection.features_used, dict)
             else {}
         )
-        initial_reason = prev_features.get("initial_reason") or detection.reason or reason
-        features_used["initial_reason"] = initial_reason
-        features_used["initial_score"] = prev_features.get(
-            "initial_score", detection.anomaly_score
-        )
-        features_used["initial_severity"] = prev_features.get(
+        prev_initial_severity = prev_features.get(
             "initial_severity",
-            detection.severity.value if detection.severity else severity,
+            detection.severity.value if detection.severity else "low",
         )
+        prev_alert_triggered = bool(
+            prev_features.get("alert_triggered")
+            or is_alerting_severity(str(prev_initial_severity))
+        )
+        prev_trigger_reason = prev_features.get("alert_trigger_reason")
+
+        if prev_alert_triggered:
+            alert_trigger_reason = (
+                prev_trigger_reason
+                or prev_features.get("initial_reason")
+                or detection.reason
+                or reason
+            )
+            initial_reason = alert_trigger_reason
+            initial_score = prev_features.get(
+                "alert_trigger_score",
+                prev_features.get("initial_score", detection.anomaly_score),
+            )
+            initial_severity = prev_features.get(
+                "alert_trigger_severity",
+                prev_initial_severity,
+            )
+            alert_triggered = True
+        elif flagged:
+            # First time this transaction crosses into an alerting tier (e.g. 10 -> 85).
+            # Capture the actual threshold-crossing reason instead of the earlier routine score.
+            alert_trigger_reason = reason
+            initial_reason = reason
+            initial_score = risk_score
+            initial_severity = severity
+            alert_triggered = True
+        else:
+            alert_trigger_reason = None
+            initial_reason = prev_features.get("initial_reason") or detection.reason or reason
+            initial_score = prev_features.get("initial_score", detection.anomaly_score)
+            initial_severity = prev_initial_severity
+            alert_triggered = False
+
+        features_used["initial_reason"] = initial_reason
+        features_used["initial_score"] = initial_score
+        features_used["initial_severity"] = initial_severity
+        features_used["alert_triggered"] = alert_triggered
+        if alert_trigger_reason is not None:
+            features_used["alert_trigger_reason"] = alert_trigger_reason
+            features_used["alert_trigger_score"] = initial_score
+            features_used["alert_trigger_severity"] = initial_severity
         features_used["rescore_count"] = int(prev_features.get("rescore_count", 0)) + 1
 
         detection.anomaly_score = risk_score
@@ -305,9 +355,9 @@ def score_and_persist_transaction(
     alert = None
     if existing_alert is not None:
         if not existing_alert.is_resolved:
-            prior_trigger = initial_reason or existing_alert.message
-            existing_alert.severity = _severity_enum(severity)
+            prior_trigger = alert_trigger_reason or initial_reason or existing_alert.message
             if not flagged:
+                # Preserve the last alerting tier (Critical/High/Medium) when auto-resolving.
                 existing_alert.is_resolved = True
                 existing_alert.resolved_at = _utc_now_naive()
                 suffix = f" [Original trigger: {prior_trigger}]" if prior_trigger else ""
@@ -316,6 +366,7 @@ def score_and_persist_transaction(
                     500,
                 )
             else:
+                existing_alert.severity = _severity_enum(severity)
                 if prior_trigger and prior_trigger != reason:
                     existing_alert.message = _truncate_text(
                         f"{alert_message} [Original trigger: {prior_trigger}]",
@@ -343,7 +394,7 @@ def score_and_persist_transaction(
         "risk_score": risk_score,
         "severity": severity,
         "reason": reason,
-        "initial_reason": initial_reason,
+        "initial_reason": alert_trigger_reason or initial_reason,
         "model_unavailable": False,
     })
     return {

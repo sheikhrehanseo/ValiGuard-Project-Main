@@ -35,12 +35,12 @@ from flask_cors import CORS
 from pydantic import BaseModel, Field, ValidationError, field_validator
 from pythonjsonlogger import jsonlogger
 import requests
-from sqlalchemy import func
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import joinedload, selectinload
 
 # Import QIE node manager
-from backend.qie_node_manager import QIENodeManager
+from backend.qie_node_manager import QIENodeManager, get_configured_bridge_contracts
 
 # Import ML anomaly model (Task 5.2 — Isolation Forest Pipeline)
 from ml.anomaly_model import AnomalyModel, get_model
@@ -440,6 +440,52 @@ def _is_verified_bridge_route(chain_label: Optional[str], registered_chains: set
     return False
 
 
+def _native_qie():
+    return and_(Transaction.asset_symbol == "QIE", Transaction.asset_address.is_(None))
+
+
+def _settled_bridge_qie():
+    """Only confirmed native QIE with bridge identity or a normalized IBC route."""
+    registered = select(func.lower(Bridge.address))
+    configured = get_configured_bridge_contracts()
+    sender = func.lower(Transaction.sender)
+    receiver = func.lower(Transaction.receiver)
+    verified = or_(
+        Transaction.bridge_id.isnot(None),
+        sender.in_(registered), receiver.in_(registered),
+        sender.in_(configured), receiver.in_(configured),
+        Transaction.source_chain.like("IBC (%"),
+        Transaction.destination_chain.like("IBC (%"),
+    )
+    return case(
+        (and_(Transaction.status == TransactionStatus.CONFIRMED, _native_qie(), verified), Transaction.value),
+        else_=0.0,
+    )
+
+
+def _traffic_history(session, last_day: datetime) -> List[Dict[str, Any]]:
+    first_day = last_day - timedelta(days=6)
+    day = func.date(Transaction.timestamp)
+    rows = session.query(
+        day, func.count(Transaction.id),
+        func.sum(case((_native_qie(), Transaction.value), else_=0.0)),
+        func.sum(_settled_bridge_qie()),
+    ).filter(
+        Transaction.timestamp >= first_day,
+        Transaction.timestamp < last_day + timedelta(days=1),
+    ).group_by(day).all()
+    by_date = {str(date): (count, network, settled) for date, count, network, settled in rows}
+    history = []
+    for offset in range(7):
+        date = (first_day + timedelta(days=offset)).date().isoformat()
+        count, network, settled = by_date.get(date, (0, 0, 0))
+        history.append({
+            "date": date, "total_transactions": count,
+            "total_volume": round(float(network or 0), 2), "bridge_volume": float(settled or 0),
+        })
+    return history
+
+
 def _compute_bridge_analytics(session) -> Dict[str, Any]:
     """
     Aggregate real bridge counts and cross-chain route telemetry from the
@@ -466,6 +512,7 @@ def _compute_bridge_analytics(session) -> Dict[str, Any]:
             "status": b.status.value if b.status else "active",
             "transactions": 0,
             "volume": 0.0,
+            "settled_volume": 0.0,
             "flagged": 0,
             "is_verified_bridge": True,
         })
@@ -480,6 +527,7 @@ def _compute_bridge_analytics(session) -> Dict[str, Any]:
         func.sum(Transaction.value),
         Transaction.asset_symbol,
         Transaction.asset_address,
+        func.sum(_settled_bridge_qie()),
     ).group_by(
         Transaction.source_chain,
         Transaction.destination_chain,
@@ -487,16 +535,20 @@ def _compute_bridge_analytics(session) -> Dict[str, Any]:
         Transaction.asset_address,
     ).all()
 
-    for src, dst, count, total_val, asset_symbol, asset_address in tx_rows:
+    for src, dst, count, total_val, asset_symbol, asset_address, settled in tx_rows:
         chain_label = src if (src and src != "QIE") else (dst or src or "QIE")
         entry = route_map.setdefault(chain_label, {
             "chain": chain_label,
             "status": "active",
             "transactions": 0,
             "volume": 0.0,
+            "settled_volume": 0.0,
             "flagged": 0,
             "is_verified_bridge": _is_verified_bridge_route(chain_label, registered_chains),
         })
+        if settled:
+            entry["settled_volume"] += float(settled)
+            entry["is_verified_bridge"] = True
         entry["transactions"] += int(count or 0)
         if asset_symbol == "QIE" and asset_address is None:
             entry["volume"] = round(entry["volume"] + float(total_val or 0.0), 2)
@@ -1384,10 +1436,7 @@ def get_daily_stats():
     next_date = target_date + timedelta(days=1)
 
     with db_manager.get_session() as session:
-        total_transactions = int(session.query(Transaction).filter(
-            Transaction.timestamp >= target_date,
-            Transaction.timestamp < next_date,
-        ).count() or 0)
+        traffic_history = _traffic_history(session, target_date)
 
         anomalies_detected = int(session.query(AnomalyDetection).filter(
             AnomalyDetection.detected_at >= target_date,
@@ -1413,15 +1462,6 @@ def get_daily_stats():
         ).scalar()
         avg_anomaly_score = round(float(avg_score_result or 0), 2)
 
-        daily_volume_result = session.query(Transaction).filter(
-            Transaction.timestamp >= target_date,
-            Transaction.timestamp < next_date,
-            Transaction.asset_symbol == "QIE",
-            Transaction.asset_address.is_(None),
-        ).with_entities(
-            func.sum(Transaction.value)
-        ).scalar()
-        total_volume = round(float(daily_volume_result or 0.0), 2)
         second = (
             func.strftime("%Y-%m-%d %H:%M:%S", Transaction.timestamp)
             if session.bind.dialect.name == "sqlite"
@@ -1463,9 +1503,8 @@ def get_daily_stats():
         bridge_analytics = _compute_bridge_analytics(session)
 
     data = {
-        "date": date_str,
-        "total_transactions": total_transactions,
-        "total_volume": total_volume,
+        **traffic_history[-1],
+        "traffic_history": traffic_history,
         "volume_unit": "QIE",
         "peak_tps": int(peak_tps) if peak_tps is not None else None,
         "anomalies_detected": anomalies_detected,
