@@ -67,6 +67,11 @@ const SEVERITY_STYLES = {
 const TX_PAGE_SIZE = 15;
 const BRIDGE_PAGE_SIZE = 5;
 const VALIDATOR_PAGE_SIZE = 6;
+const TRAFFIC_METRICS = {
+    tx_count: { label: 'Tx Count', title: 'Network Transaction Count', description: 'All observed network transactions, counted once per hash.' },
+    total_volume: { label: 'Network QIE', title: 'Network QIE Volume', description: 'Observed native QIE amounts, including pending and failed transactions.' },
+    bridge_volume: { label: 'Bridge Liquidity', title: 'Bridge Liquidity (QIE)', description: 'Confirmed native QIE transferred on verified bridge routes.' },
+};
 
 function parseUtcDate(timestamp) {
     if (!timestamp) return null;
@@ -139,17 +144,15 @@ function generateLast7DaysVolumeHistory() {
     const baseCounts = [180, 210, 195, 240, 220, 265, 310];
     const baseVolumes = [24500, 31200, 28900, 42100, 36800, 48400, 55900];
 
+    const bridgeVolumes = [5400, 8120, 6100, 9350, 7600, 11040, 12700];
     for (let i = 6; i >= 0; i--) {
         const d = new Date();
         d.setUTCDate(d.getUTCDate() - i);
-        const yyyy = d.getUTCFullYear();
-        const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
-        const dd = String(d.getUTCDate()).padStart(2, '0');
         history.push({
-            date: `${mm}-${dd}`,
-            fullDate: `${yyyy}-${mm}-${dd}`,
-            count: baseCounts[6 - i],
-            volume: baseVolumes[6 - i]
+            date: d.toISOString().slice(0, 10),
+            tx_count: baseCounts[6 - i],
+            total_volume: baseVolumes[6 - i],
+            bridge_volume: bridgeVolumes[6 - i],
         });
     }
     return history;
@@ -169,7 +172,7 @@ export default function Dashboard() {
     const [backendStatus, setBackendStatus] = useState('unknown');
     const [modelLoaded, setModelLoaded] = useState(true);
     const [socketConnected, setSocketConnected] = useState(false);
-    const [trafficMetric, setTrafficMetric] = useState('count');
+    const [trafficMetric, setTrafficMetric] = useState('tx_count');
     const [toastAlerts, setToastAlerts] = useState([]);
 
     // Validator & Node State
@@ -220,7 +223,7 @@ export default function Dashboard() {
     const alertRequest = useRef(0);
     const anomalyRequest = useRef(0);
     const refreshAlertDataRef = useRef(null);
-    const volumeHistoryLoadedRef = useRef(false);
+    const dailyStatsRefresh = useRef({ running: false, pending: false });
     const txPageRef = useRef(txPage);
     txPageRef.current = txPage;
     const toastTimersRef = useRef(new Map());
@@ -255,7 +258,7 @@ export default function Dashboard() {
     const handleWalletConnect = (address) => {
         setWalletAddress(address);
         if (!address) {
-            volumeHistoryLoadedRef.current = false;
+            dailyStatsRefresh.current = { running: false, pending: false };
             setSocketConnected(false);
             setIsOperator(dataSource === 'MOCK');
         }
@@ -370,6 +373,36 @@ export default function Dashboard() {
         } catch (error) { console.warn('Anomaly count refresh failed:', error); }
     }, [dataSource, walletAddress]);
 
+    // Polls and post-commit socket events share one authoritative traffic snapshot.
+    const fetchDailyStats = useCallback(async () => {
+        const refresh = dailyStatsRefresh.current;
+        refresh.pending = true;
+        if (refresh.running) return;
+        refresh.running = true;
+        try {
+            do {
+                refresh.pending = false;
+                const response = await authedFetch('/api/v1/analytics/daily-stats');
+                if (!response.ok) return;
+                const { success, data } = await response.json();
+                if (!success || !data || refresh !== dailyStatsRefresh.current) return;
+                setDailyStats(data);
+                setVolumeHistory(data.traffic_history);
+                setBridgeRoutes(data.bridge_routes);
+                setPeakTps(data.peak_tps ?? null);
+                setStats(prev => ({
+                    ...prev,
+                    activeBridges: data.active_bridges ?? prev.activeBridges,
+                    validationRate: data.low_risk_rate ?? null,
+                }));
+            } while (refresh.pending);
+        } catch (error) {
+            console.warn('Daily traffic refresh failed:', error);
+        } finally {
+            refresh.running = false;
+        }
+    }, []);
+
     // Authenticated data fetcher (runs only when wallet is connected)
     const fetchProtectedRealData = useCallback(async () => {
         const authed = typeof window !== 'undefined' && (!!walletAddress || isAuthenticated());
@@ -379,24 +412,7 @@ export default function Dashboard() {
             setBackendStatus('online');
 
             fetchAnomalyCount();
-            // 1. Fetch Daily Stats
-            const statsRes = await authedFetch('/api/v1/analytics/daily-stats');
-            let statsData = null;
-            if (statsRes.ok) {
-                statsData = await statsRes.json();
-                if (statsData.success && statsData.data) {
-                    setDailyStats(statsData.data);
-                    setPeakTps(statsData.data.peak_tps ?? null);
-                    if (Array.isArray(statsData.data.bridge_routes)) {
-                        setBridgeRoutes(statsData.data.bridge_routes);
-                    }
-                    setStats(prev => ({
-                        ...prev,
-                        activeBridges: statsData.data.active_bridges ?? prev.activeBridges,
-                        validationRate: statsData.data.low_risk_rate ?? null
-                    }));
-                }
-            }
+            fetchDailyStats();
 
             // 2. Fetch Model Accuracy
             const modelRes = await authedFetch('/api/v1/analytics/model-accuracy');
@@ -420,9 +436,6 @@ export default function Dashboard() {
                 const valData = await valRes.json();
                 if (valData.success && valData.data) {
                     setValidatorStats(valData.data);
-                    if (Array.isArray(valData.data.bridge_routes) && valData.data.bridge_routes.length > 0) {
-                        setBridgeRoutes(valData.data.bridge_routes);
-                    }
                     setStats(prev => ({
                         ...prev,
                         activeBridges: valData.data.active_bridges ?? prev.activeBridges ?? valData.data.active_validators
@@ -433,51 +446,10 @@ export default function Dashboard() {
             // 4. Fetch current page of Transaction History
             await fetchTransactionPage(txPage);
 
-            // 5. Fetch Volume History for Traffic Chart (fetched once, then today's bar updated live)
-            setVolumeHistory(prev => {
-                if (prev.length === 7 && statsData?.success && statsData?.data) {
-                    const updated = [...prev];
-                    updated[6] = {
-                        ...updated[6],
-                        count: statsData.data.total_transactions ?? updated[6].count,
-                        volume: statsData.data.total_volume ?? updated[6].volume,
-                    };
-                    return updated;
-                }
-                return prev;
-            });
-
-            if (!volumeHistoryLoadedRef.current) {
-                volumeHistoryLoadedRef.current = true;
-                const dates = [];
-                for (let i = 6; i >= 0; i--) {
-                    const d = new Date();
-                    d.setUTCDate(d.getUTCDate() - i);
-                    dates.push(d.toISOString().slice(0, 10));
-                }
-                const dailyResponses = await Promise.all(
-                    dates.map(dateStr =>
-                        authedFetch(`/api/v1/analytics/daily-stats?date=${dateStr}`)
-                            .then(r => r.ok ? r.json() : { success: false })
-                            .catch(() => ({ success: false }))
-                    )
-                );
-                const history = dates.map((dateStr, idx) => {
-                    const res = dailyResponses[idx];
-                    return {
-                        date: dateStr.slice(5),
-                        fullDate: dateStr,
-                        count: (res.success && res.data?.total_transactions) ? res.data.total_transactions : 0,
-                        volume: (res.success && res.data?.total_volume) ? res.data.total_volume : 0
-                    };
-                });
-                setVolumeHistory(history);
-            }
-
         } catch (error) {
             console.warn("Protected telemetry fetch warning:", error);
         }
-    }, [walletAddress, txPage, fetchTransactionPage, fetchAnomalyCount]);
+    }, [walletAddress, txPage, fetchTransactionPage, fetchAnomalyCount, fetchDailyStats]);
 
     // When user clicks a transaction page number in REAL mode, fetch immediately
     useEffect(() => {
@@ -613,10 +585,10 @@ export default function Dashboard() {
             });
             setVolumeHistory(prev => prev.length > 0 ? prev : generateLast7DaysVolumeHistory());
             setBridgeRoutes(prev => prev.length > 0 ? prev : [
-                { chain: 'Ethereum', status: 'active', transactions: 620, volume: 145200.5, flagged: 1, is_verified_bridge: true },
-                { chain: 'BSC', status: 'active', transactions: 410, volume: 68400.0, flagged: 0, is_verified_bridge: true },
-                { chain: 'Polygon', status: 'active', transactions: 290, volume: 41200.0, flagged: 0, is_verified_bridge: true },
-                { chain: 'Avalanche', status: 'active', transactions: 100, volume: 13000.0, flagged: 0, is_verified_bridge: true }
+                { chain: 'Ethereum', status: 'active', transactions: 620, volume: 145200.5, settled_volume: 109240.5, flagged: 1, is_verified_bridge: true },
+                { chain: 'BSC', status: 'active', transactions: 410, volume: 68400.0, settled_volume: 58280, flagged: 0, is_verified_bridge: true },
+                { chain: 'Polygon', status: 'active', transactions: 290, volume: 41200.0, settled_volume: 23940, flagged: 0, is_verified_bridge: true },
+                { chain: 'Avalanche', status: 'active', transactions: 100, volume: 13000.0, settled_volume: 8300, flagged: 0, is_verified_bridge: true }
             ]);
             setValidatorStats(prev => prev.total_validators ? prev : {
                 total_validators: 6,
@@ -730,6 +702,8 @@ export default function Dashboard() {
                 const randomHex = Math.random().toString(16).substring(2, 10);
                 const mockStatus = Math.random() < 0.25 ? 'pending' : 'confirmed';
 
+                const bridgeTransfer = chosenType === 'Cross-Chain Bridge';
+                const settledQie = bridgeTransfer && mockStatus === 'confirmed' ? amtNum : 0;
                 const newTx = {
                     hash: `0x${randomHex}...`,
                     full_hash: `0x${randomHex}${Math.random().toString(16).substring(2, 24)}`,
@@ -791,8 +765,9 @@ export default function Dashboard() {
                     const lastIdx = updated.length - 1;
                     updated[lastIdx] = {
                         ...updated[lastIdx],
-                        count: (updated[lastIdx].count || 0) + 1,
-                        volume: Math.round((updated[lastIdx].volume || 0) + amtNum)
+                        tx_count: updated[lastIdx].tx_count + 1,
+                        total_volume: updated[lastIdx].total_volume + amtNum,
+                        bridge_volume: updated[lastIdx].bridge_volume + settledQie,
                     };
                     return updated;
                 });
@@ -801,13 +776,14 @@ export default function Dashboard() {
                 setWsDeliveryLatency(8 + Math.floor(Math.random() * 12));
 
                 setBridgeRoutes(prev => {
-                    if (!prev || prev.length === 0) return prev;
+                    if (!bridgeTransfer || prev.length === 0) return prev;
                     const idx = Math.floor(Math.random() * prev.length);
                     const updated = [...prev];
                     updated[idx] = {
                         ...updated[idx],
                         transactions: (updated[idx].transactions || 0) + 1,
-                        volume: Math.round((updated[idx].volume || 0) + amtNum),
+                        volume: updated[idx].volume + amtNum,
+                        settled_volume: updated[idx].settled_volume + settledQie,
                         flagged: (mockSev === 'high' || mockSev === 'critical') ? updated[idx].flagged + 1 : updated[idx].flagged
                     };
                     return updated;
@@ -846,6 +822,14 @@ export default function Dashboard() {
         const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
         let disposed = false;
         let refreshTimer = null;
+        let trafficTimer = null;
+        const scheduleTrafficRefresh = () => {
+            if (trafficTimer !== null) return;
+            trafficTimer = setTimeout(() => {
+                trafficTimer = null;
+                if (!disposed) fetchDailyStats();
+            }, 500);
+        };
         const scheduleAlertRefresh = () => {
             if (refreshTimer !== null) return;
             refreshTimer = setTimeout(() => {
@@ -874,9 +858,11 @@ export default function Dashboard() {
         socket.on('connect', () => {
             setBackendStatus('online');
             setSocketConnected(true);
+            scheduleTrafficRefresh();
         });
 
         socket.on('new_transaction', (tx) => {
+            scheduleTrafficRefresh();
             scheduleAlertRefresh();
             if (tx.emitted_at_ms != null) {
                 const deliveryMs = Math.max(0, Date.now() - Number(tx.emitted_at_ms));
@@ -901,37 +887,6 @@ export default function Dashboard() {
                 if (txPageRef.current !== 1) return prev;
                 const filtered = prev.filter(item => item.full_hash !== incomingRow.full_hash);
                 return [incomingRow, ...filtered].slice(0, TX_PAGE_SIZE);
-            });
-
-            const valNum = tx.asset_symbol === 'QIE' && !tx.asset_address ? (parseFloat(tx.value) || 0) : 0;
-
-            setDailyStats(prev => {
-                if (!prev || tx.is_update) return prev;
-                const counts = prev.severity_counts || { low: 0, medium: 0, high: 0, critical: 0 };
-                const nextCounts = { ...counts };
-                if (!unscored && tx.severity) {
-                    const sev = String(tx.severity).toLowerCase();
-                    if (sev in nextCounts) {
-                        nextCounts[sev] = (nextCounts[sev] || 0) + 1;
-                    }
-                }
-                return {
-                    ...prev,
-                    total_transactions: (prev.total_transactions || 0) + 1,
-                    severity_counts: nextCounts
-                };
-            });
-
-            setVolumeHistory(prev => {
-                if (!prev || prev.length === 0 || tx.is_update) return prev;
-                const updated = [...prev];
-                const lastIdx = updated.length - 1;
-                updated[lastIdx] = {
-                    ...updated[lastIdx],
-                    count: (updated[lastIdx].count || 0) + 1,
-                    volume: Math.round((updated[lastIdx].volume || 0) + valNum)
-                };
-                return updated;
             });
 
             if (tx.inference_latency_ms != null) {
@@ -1001,9 +956,10 @@ export default function Dashboard() {
             disposed = true;
             setSocketConnected(false);
             clearTimeout(refreshTimer);
+            clearTimeout(trafficTimer);
             socket.disconnect();
         };
-    }, [dataSource, walletAddress]);
+    }, [dataSource, walletAddress, fetchDailyStats]);
 
     const isAuthed = mounted && (dataSource === 'MOCK' || (typeof window !== 'undefined' && (!!walletAddress || isAuthenticated())));
 
@@ -1017,7 +973,13 @@ export default function Dashboard() {
         critical: Math.round(((severityCounts.critical || 0) / totalSeverityDetections) * 100),
     } : { low: 0, medium: 0, high: 0, critical: 0 };
 
-    const hasTrafficVolume = volumeHistory.some(v => v.count > 0);
+    const hasTrafficVolume = volumeHistory.some(day => day.tx_count > 0);
+    const selectedMetric = TRAFFIC_METRICS[trafficMetric];
+    const isCount = trafficMetric === 'tx_count';
+    const liquidityRoutes = bridgeRoutes
+        .filter(route => route.is_verified_bridge && route.settled_volume > 0)
+        .sort((a, b) => b.settled_volume - a.settled_volume)
+        .slice(0, 8);
 
     useEffect(() => {
         if (dataSource !== 'MOCK') return;
@@ -1320,25 +1282,23 @@ export default function Dashboard() {
                                             <div className="flex flex-wrap justify-between items-center gap-2 mb-4">
                                                 <div>
                                                     <h3 className="text-lg font-semibold text-white">
-                                                        {trafficMetric === 'volume' ? 'Cross-Chain Liquidity Volume (Last 7 Days)' : 'Transaction Volume (Last 7 Days)'}
+                                                        {selectedMetric.title} (Last 7 Days)
                                                     </h3>
-                                                    <span className="text-xs text-slate-400 font-mono">daily-stats</span>
+                                                    <span className="text-xs text-slate-400">{selectedMetric.description}</span>
                                                 </div>
-                                                <div className="inline-flex bg-slate-900 rounded-lg p-1 border border-slate-700 text-xs">
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setTrafficMetric('count')}
-                                                        className={`px-2.5 py-1 rounded-md font-medium transition-colors ${trafficMetric === 'count' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`}
-                                                    >
-                                                        Tx Count
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setTrafficMetric('volume')}
-                                                        className={`px-2.5 py-1 rounded-md font-medium transition-colors ${trafficMetric === 'volume' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'}`}
-                                                    >
-                                                        QIE Volume
-                                                    </button>
+                                                <div role="group" aria-label="Traffic metric" className="inline-flex flex-wrap bg-slate-900 rounded-lg p-1 border border-slate-700 text-xs">
+                                                    {Object.entries(TRAFFIC_METRICS).map(([key, metric]) => (
+                                                        <button
+                                                            key={key}
+                                                            type="button"
+                                                            aria-pressed={trafficMetric === key}
+                                                            title={metric.description}
+                                                            onClick={() => setTrafficMetric(key)}
+                                                            className={`px-2.5 py-1 rounded-md font-medium transition-colors ${trafficMetric === key ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                                                        >
+                                                            {metric.label}
+                                                        </button>
+                                                    ))}
                                                 </div>
                                             </div>
                                             <div className="h-64 w-full">
@@ -1359,23 +1319,22 @@ export default function Dashboard() {
                                                 ) : !hasTrafficVolume ? (
                                                     <div className="h-full flex flex-col items-center justify-center text-slate-500 text-center p-4">
                                                         <BarChart3 className="w-8 h-8 mb-2 opacity-30" />
-                                                        <p className="text-sm font-medium">No transaction volume recorded</p>
-                                                        <p className="text-xs text-slate-600 mt-1">Transaction counts will populate as transactions are validated.</p>
+                                                        <p className="text-sm font-medium">No network transactions recorded in this period</p>
                                                     </div>
                                                 ) : (
                                                     <Line
                                                         data={{
-                                                            labels: volumeHistory.map(v => v.date),
+                                                            labels: volumeHistory.map(day => day.date.slice(5)),
                                                             datasets: [
                                                                 {
-                                                                    label: trafficMetric === 'volume' ? 'Volume (QIE)' : 'Transactions',
-                                                                    data: volumeHistory.map(v => trafficMetric === 'volume' ? Number(v.volume || 0) : (v.count || 0)),
+                                                                    label: isCount ? 'Transactions' : selectedMetric.title,
+                                                                    data: volumeHistory.map(day => day[trafficMetric]),
                                                                     fill: true,
-                                                                    backgroundColor: trafficMetric === 'volume' ? 'rgba(16, 185, 129, 0.2)' : 'rgba(59, 130, 246, 0.2)',
-                                                                    borderColor: trafficMetric === 'volume' ? '#10b981' : '#3b82f6',
+                                                                    backgroundColor: isCount ? 'rgba(59, 130, 246, 0.2)' : 'rgba(16, 185, 129, 0.2)',
+                                                                    borderColor: isCount ? '#3b82f6' : '#10b981',
                                                                     tension: 0.3,
                                                                     pointRadius: 3,
-                                                                    pointBackgroundColor: trafficMetric === 'volume' ? '#10b981' : '#3b82f6'
+                                                                    pointBackgroundColor: isCount ? '#3b82f6' : '#10b981'
                                                                 }
                                                             ]
                                                         }}
@@ -1394,7 +1353,7 @@ export default function Dashboard() {
                                                                 y: {
                                                                     beginAtZero: true,
                                                                     grid: { color: '#334155', drawBorder: false },
-                                                                    ticks: { color: '#94a3b8', precision: 0 }
+                                                                    ticks: { color: '#94a3b8', precision: isCount ? 0 : undefined }
                                                                 }
                                                             }
                                                         }}
@@ -2250,11 +2209,11 @@ export default function Dashboard() {
                                             ) : (
                                                 <Bar
                                                     data={{
-                                                        labels: volumeHistory.map(v => v.date),
+                                                        labels: volumeHistory.map(day => day.date.slice(5)),
                                                         datasets: [
                                                             {
                                                                 label: 'Daily Transactions',
-                                                                data: volumeHistory.map(v => v.count),
+                                                                data: volumeHistory.map(day => day.tx_count),
                                                                 backgroundColor: '#8b5cf6',
                                                                 borderRadius: 6,
                                                             }
@@ -2289,7 +2248,7 @@ export default function Dashboard() {
                                         <div className="flex justify-between items-center mb-6">
                                             <div>
                                                 <h3 className="text-lg font-bold text-white">Bridge Route Liquidity Distribution</h3>
-                                                <p className="text-xs text-slate-400 mt-0.5">Aggregated QIE volume across monitored cross-chain bridge routes</p>
+                                                <p className="text-xs text-slate-400 mt-0.5">Confirmed native QIE by verified bridge route, all time</p>
                                             </div>
                                             <span className="text-xs text-slate-400 font-mono">liquidity-telemetry</span>
                                         </div>
@@ -2298,19 +2257,19 @@ export default function Dashboard() {
                                                 <div className="h-full flex items-center justify-center text-slate-400 text-sm">
                                                     Connect wallet to inspect bridge liquidity distribution.
                                                 </div>
-                                            ) : bridgeRoutes.length === 0 ? (
+                                            ) : liquidityRoutes.length === 0 ? (
                                                 <div className="h-full flex flex-col items-center justify-center text-slate-500 text-sm">
                                                     <BarChart3 className="w-8 h-8 mb-2 opacity-30" />
-                                                    <span>No bridge liquidity telemetry recorded yet</span>
+                                                    <span>No confirmed QIE on verified bridge routes yet</span>
                                                 </div>
                                             ) : (
                                                 <Bar
                                                     data={{
-                                                        labels: bridgeRoutes.slice(0, 8).map(r => r.chain || 'Unknown'),
+                                                        labels: liquidityRoutes.map(route => route.chain),
                                                         datasets: [
                                                             {
                                                                 label: 'Liquidity Volume (QIE)',
-                                                                data: bridgeRoutes.slice(0, 8).map(r => Number(r.volume || 0)),
+                                                                data: liquidityRoutes.map(route => route.settled_volume),
                                                                 backgroundColor: '#10b981',
                                                                 borderRadius: 6,
                                                             },
@@ -2374,7 +2333,7 @@ export default function Dashboard() {
                                                                         </span>
                                                                     </div>
                                                                     <div className="text-xs text-slate-500">
-                                                                        {route.transactions ?? 0} txs • {Number(route.volume || 0).toLocaleString()} QIE volume{(route.asset_volumes || []).filter(asset => asset.address || asset.symbol !== 'QIE').map(asset => ` • ${Number(asset.volume).toLocaleString()} ${asset.symbol || 'unknown asset'}`).join('')}
+                                                                        {route.transactions ?? 0} txs • {Number(route.volume || 0).toLocaleString()} QIE observed{(route.asset_volumes || []).filter(asset => asset.address || asset.symbol !== 'QIE').map(asset => ` • ${Number(asset.volume).toLocaleString()} ${asset.symbol || 'unknown asset'}`).join('')}
                                                                         {route.flagged > 0 ? ` • ${route.flagged} flagged` : ''}
                                                                     </div>
                                                                 </div>

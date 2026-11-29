@@ -133,6 +133,68 @@ def test_token_volume_is_excluded_from_native_total(context):
     assert token_route["asset_volumes"][0]["volume"] == 100
 
 
+def test_bridge_liquidity_counts_settlement_once_in_history_and_routes(context):
+    app, db, headers = context
+    worker = IngestionWorker(node_manager=SimpleNamespace(), db_manager=db, anomaly_model=FixedScoreModel())
+    day = "2026-11-01"
+    route = "IBC (channel-1)"
+
+    def observe(tx_hash, source, amount, status):
+        return worker.process_raw_transaction({
+            "hash": tx_hash, "source_chain": source, "destination_chain": "QIE",
+            "value": amount, "asset_symbol": "QIE", "sender": "alice", "receiver": "bob",
+            "status": status, "timestamp": f"{day}T03:00:00Z",
+        })
+
+    def check_snapshot(expected_settled):
+        response = app.app.test_client().get(f"/api/v1/analytics/daily-stats?date={day}", headers=headers)
+        assert response.status_code == 200
+        data = response.get_json()["data"]
+        assert data["traffic_history"][-1] == {
+            "date": day, "total_transactions": 4, "tx_count": 4, "total_volume": 27, "bridge_volume": expected_settled,
+        }
+        assert data["bridge_volume"] == expected_settled
+        routes = {r["chain"]: r for r in data["bridge_routes"]}
+        assert routes[route]["volume"] == 15
+        assert routes[route]["settled_volume"] == expected_settled
+        assert routes["QIE Native Transfer"]["settled_volume"] == 0
+
+    observe("ordinary", "QIE Native Transfer", 12, "confirmed")
+    observe("settled", route, 4, "confirmed")
+    observe("reverted", route, 9, "failed")
+    observe("awaiting", route, 2, "pending")
+    check_snapshot(4)
+    observe("awaiting", route, 2, "confirmed")
+    assert observe("awaiting", route, 2, "confirmed") is None
+    check_snapshot(6)
+
+
+def test_verified_evm_and_outbound_ibc_volume_exclude_tokens_and_unverified_routes(context, monkeypatch):
+    app, db, headers = context
+    contract = "0x" + "AB" * 20
+    monkeypatch.setenv("VALIGUARD_BRIDGE_CONTRACTS", contract.lower())
+    with db.get_session() as session:
+        for tx_hash, receiver, destination, symbol, value in [
+            ("evm", contract, "QIE", "QIE", 7),
+            ("ibc", "other", "IBC (channel-2)", "QIE", 0.25),
+            ("token", contract, "QIE", "USDC", 100),
+            ("token#log3", contract, "QIE", "USDC", 25),
+            ("label-only", "other", "Ethereum", "QIE", 3),
+        ]:
+            session.add(Transaction(
+                tx_hash=tx_hash, receiver=receiver, source_chain="QIE", destination_chain=destination,
+                asset_symbol=symbol, asset_address="0xtoken" if symbol == "USDC" else None,
+                value=value, status=TransactionStatus.CONFIRMED, timestamp=datetime(2026, 11, 1),
+            ))
+    response = app.app.test_client().get("/api/v1/analytics/daily-stats?date=2026-11-02", headers=headers)
+    data = response.get_json()["data"]
+    assert data["traffic_history"][-2] == {
+        "date": "2026-11-01", "total_transactions": 5, "tx_count": 4, "total_volume": 10.25, "bridge_volume": 7.25,
+    }
+    assert data["bridge_volume"] == 0
+    assert sum(r["settled_volume"] for r in data["bridge_routes"]) == 7.25
+
+
 def test_evm_tls_failure_is_not_retried_without_verification(monkeypatch):
     post = Mock(side_effect=requests.exceptions.SSLError("untrusted certificate"))
     monkeypatch.setattr("qie_node_manager.requests.post", post)
