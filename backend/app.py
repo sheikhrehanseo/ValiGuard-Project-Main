@@ -466,22 +466,33 @@ def _settled_bridge_qie():
 def _traffic_history(session, last_day: datetime) -> List[Dict[str, Any]]:
     first_day = last_day - timedelta(days=6)
     day = func.date(Transaction.timestamp)
+    # The explorer stores additional token movements as <hash>#logN or <hash>#ttN.
+    # Keep the existing row total, but count their parent only once in the Tx Count chart.
+    tx_hash = Transaction.tx_hash
+    if session.bind.dialect.name == "sqlite":
+        separator = func.instr(tx_hash, "#")
+        parent_hash = case((separator > 0, func.substr(tx_hash, 1, separator - 1)), else_=tx_hash)
+    else:
+        parent_hash = func.split_part(tx_hash, "#", 1)
     rows = session.query(
-        day, func.count(Transaction.id),
+        day, func.count(Transaction.id), func.count(func.distinct(parent_hash)),
         func.sum(case((_native_qie(), Transaction.value), else_=0.0)),
         func.sum(_settled_bridge_qie()),
     ).filter(
         Transaction.timestamp >= first_day,
         Transaction.timestamp < last_day + timedelta(days=1),
     ).group_by(day).all()
-    by_date = {str(date): (count, network, settled) for date, count, network, settled in rows}
+    by_date = {str(date): (count, tx_count, network, settled) for date, count, tx_count, network, settled in rows}
     history = []
     for offset in range(7):
         date = (first_day + timedelta(days=offset)).date().isoformat()
-        count, network, settled = by_date.get(date, (0, 0, 0))
+        count, tx_count, network, settled = by_date.get(date, (0, 0, 0, 0))
         history.append({
-            "date": date, "total_transactions": count,
-            "total_volume": round(float(network or 0), 2), "bridge_volume": float(settled or 0),
+            "date": date,
+            "total_transactions": count,
+            "tx_count": tx_count,
+            "total_volume": round(float(network or 0), 2),
+            "bridge_volume": float(settled or 0),
         })
     return history
 
