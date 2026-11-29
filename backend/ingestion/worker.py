@@ -114,6 +114,28 @@ def _coerce_float(value: Any, default: Optional[float] = None) -> Optional[float
     return default
 
 
+def _extract_cosmos_denom(raw_amt: Any) -> Optional[str]:
+    """Extract raw denomination string from a Cosmos coin dict/list if present."""
+    if isinstance(raw_amt, list):
+        if not raw_amt:
+            return None
+        return _extract_cosmos_denom(raw_amt[0])
+    if isinstance(raw_amt, dict):
+        denom = str(raw_amt.get("denom") or "").strip()
+        return denom or None
+    return None
+
+
+def _resolve_cosmos_asset(denom: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
+    """Map Cosmos coin denom onto (asset_symbol, asset_address) without mislabeling foreign coins as QIE."""
+    if not denom:
+        return None, None
+    lower = denom.lower()
+    if lower in {"aqie", "uqie", "qie"}:
+        return "QIE", None
+    return denom[:50], f"cosmos:{denom}"[:255]
+
+
 def _iso_to_datetime(value: Optional[str]) -> Optional[datetime]:
     """Parse an ISO-8601 or hex epoch timestamp into naive UTC; return None on failure."""
     if not value:
@@ -157,6 +179,173 @@ def raw_entry_bytes(entry: Any) -> bytes:
 def deterministic_raw_hash(entry: Any) -> str:
     """Hash decoded raw transaction bytes consistently across RPC surfaces."""
     return hashlib.sha256(raw_entry_bytes(entry)).hexdigest()
+
+
+# --- Minimal Cosmos SDK protobuf wire decoder (no external .proto deps) ---
+
+def _read_varint(buf: bytes, pos: int) -> Tuple[int, int]:
+    result = 0
+    shift = 0
+    end = len(buf)
+    while pos < end and shift < 70:
+        b = buf[pos]
+        pos += 1
+        result |= (b & 0x7F) << shift
+        if not (b & 0x80):
+            return result, pos
+        shift += 7
+    raise ValueError("Invalid or truncated protobuf varint")
+
+
+def _parse_protobuf_fields(buf: bytes) -> List[Tuple[int, int, Any]]:
+    """Strictly parse a protobuf message into (field_number, wire_type, value) tuples."""
+    fields: List[Tuple[int, int, Any]] = []
+    pos = 0
+    end = len(buf)
+    while pos < end:
+        tag, pos = _read_varint(buf, pos)
+        field_num = tag >> 3
+        wire_type = tag & 0x07
+        if field_num <= 0:
+            raise ValueError("Invalid protobuf field number")
+        if wire_type == 0:
+            val, pos = _read_varint(buf, pos)
+            fields.append((field_num, wire_type, val))
+        elif wire_type == 1:
+            if pos + 8 > end:
+                raise ValueError("Truncated 64-bit protobuf field")
+            fields.append((field_num, wire_type, buf[pos : pos + 8]))
+            pos += 8
+        elif wire_type == 2:
+            length, pos = _read_varint(buf, pos)
+            if length < 0 or pos + length > end:
+                raise ValueError("Truncated length-delimited protobuf field")
+            fields.append((field_num, wire_type, buf[pos : pos + length]))
+            pos += length
+        elif wire_type == 5:
+            if pos + 4 > end:
+                raise ValueError("Truncated 32-bit protobuf field")
+            fields.append((field_num, wire_type, buf[pos : pos + 4]))
+            pos += 4
+        else:
+            raise ValueError(f"Unsupported protobuf wire type: {wire_type}")
+    return fields
+
+
+def _decode_proto_coin(coin_bytes: bytes) -> Optional[Dict[str, str]]:
+    denom = ""
+    amount = ""
+    for fnum, wtype, val in _parse_protobuf_fields(coin_bytes):
+        if wtype == 2 and fnum == 1:
+            denom = val.decode("utf-8")
+        elif wtype == 2 and fnum == 2:
+            amount = val.decode("utf-8")
+    if denom or amount:
+        return {"denom": denom, "amount": amount}
+    return None
+
+
+def _decode_proto_cosmos_any(type_url: str, value_bytes: bytes) -> Optional[Dict[str, Any]]:
+    """Decode supported Cosmos SDK / IBC protobuf Any messages into standard dict shape."""
+    if type_url.endswith("ibc.applications.transfer.v1.MsgTransfer"):
+        msg: Dict[str, Any] = {"@type": type_url}
+        for fnum, wtype, val in _parse_protobuf_fields(value_bytes):
+            if wtype != 2:
+                continue
+            if fnum == 1:
+                msg["source_port"] = val.decode("utf-8")
+            elif fnum == 2:
+                msg["source_channel"] = val.decode("utf-8")
+            elif fnum == 3:
+                coin = _decode_proto_coin(val)
+                if coin:
+                    msg["token"] = coin
+            elif fnum == 4:
+                msg["sender"] = val.decode("utf-8")
+            elif fnum == 5:
+                msg["receiver"] = val.decode("utf-8")
+        return msg if any(k in msg for k in ("sender", "receiver", "token")) else None
+
+    if type_url.endswith("ibc.core.channel.v1.MsgRecvPacket"):
+        msg = {"@type": type_url}
+        for fnum, wtype, val in _parse_protobuf_fields(value_bytes):
+            if wtype != 2:
+                continue
+            if fnum == 1:
+                packet: Dict[str, Any] = {}
+                for pfnum, pwtype, pval in _parse_protobuf_fields(val):
+                    if pwtype != 2:
+                        continue
+                    if pfnum == 2:
+                        packet["source_port"] = pval.decode("utf-8")
+                    elif pfnum == 3:
+                        packet["source_channel"] = pval.decode("utf-8")
+                    elif pfnum == 4:
+                        packet["destination_port"] = pval.decode("utf-8")
+                    elif pfnum == 5:
+                        packet["destination_channel"] = pval.decode("utf-8")
+                    elif pfnum == 6:
+                        try:
+                            packet["data"] = pval.decode("utf-8")
+                        except UnicodeDecodeError:
+                            packet["data"] = base64.b64encode(pval).decode("ascii")
+                if packet:
+                    msg["packet"] = packet
+            elif fnum == 5:
+                msg["signer"] = val.decode("utf-8")
+        return msg if "packet" in msg else None
+
+    if type_url.endswith("cosmos.bank.v1beta1.MsgSend"):
+        msg = {"@type": type_url}
+        coins: List[Dict[str, str]] = []
+        for fnum, wtype, val in _parse_protobuf_fields(value_bytes):
+            if wtype != 2:
+                continue
+            if fnum == 1:
+                msg["from_address"] = val.decode("utf-8")
+            elif fnum == 2:
+                msg["to_address"] = val.decode("utf-8")
+            elif fnum == 3:
+                coin = _decode_proto_coin(val)
+                if coin:
+                    coins.append(coin)
+        if coins:
+            msg["amount"] = coins
+        return msg if any(k in msg for k in ("from_address", "to_address", "amount")) else None
+
+    return None
+
+
+def _try_decode_cosmos_protobuf(raw_bytes: bytes) -> Optional[List[Dict[str, Any]]]:
+    """Attempt strict decoding of a Cosmos SDK protobuf Tx into message dicts."""
+    if not raw_bytes:
+        return None
+    try:
+        tx_fields = _parse_protobuf_fields(raw_bytes)
+        body_blobs = [val for fnum, wtype, val in tx_fields if fnum == 1 and wtype == 2]
+        if not body_blobs:
+            return None
+
+        decoded_msgs: List[Dict[str, Any]] = []
+        for body_bytes in body_blobs:
+            body_fields = _parse_protobuf_fields(body_bytes)
+            for fnum, wtype, any_bytes in body_fields:
+                if fnum != 1 or wtype != 2:
+                    continue
+                type_url = ""
+                val_bytes = b""
+                for afnum, awtype, aval in _parse_protobuf_fields(any_bytes):
+                    if afnum == 1 and awtype == 2:
+                        type_url = aval.decode("utf-8")
+                    elif afnum == 2 and awtype == 2:
+                        val_bytes = aval
+                if type_url.startswith("/") and val_bytes:
+                    parsed_msg = _decode_proto_cosmos_any(type_url, val_bytes)
+                    if parsed_msg is not None:
+                        decoded_msgs.append(parsed_msg)
+        return decoded_msgs or None
+    except (ValueError, UnicodeDecodeError):
+        return None
 
 
 _EVM_CHAIN_NAMES: Dict[int, str] = {
@@ -271,6 +460,8 @@ def _extract_cosmos_message(msg: Dict[str, Any], payload: Dict[str, Any]) -> Tup
             "denom": packet_data.get("denom", ""),
         }
     value = _coerce_float(raw_amt)
+    denom = _extract_cosmos_denom(raw_amt)
+    asset_symbol, asset_address = _resolve_cosmos_asset(denom)
 
     src_ch = msg_inner.get("source_channel") or packet.get("source_channel")
     dst_ch = (
@@ -315,6 +506,8 @@ def _extract_cosmos_message(msg: Dict[str, Any], payload: Dict[str, Any]) -> Tup
             "sender": sender,
             "receiver": receiver,
             "value": value,
+            "asset_symbol": asset_symbol,
+            "asset_address": asset_address,
             "source_chain": source_chain,
             "destination_chain": destination_chain,
         }
@@ -324,10 +517,13 @@ def _extract_cosmos_message(msg: Dict[str, Any], payload: Dict[str, Any]) -> Tup
 def _try_decode_raw_entry(raw_entry: Any) -> Optional[Dict[str, Any]]:
     """
     Attempt to decode a raw Tendermint / Cosmos / EVM transaction entry into
-    structured fields. Scans all messages in Cosmos multi-message transactions,
+    structured fields. Supports JSON-shaped payloads and wire-encoded Cosmos
+    protobuf transactions (IBC MsgTransfer / MsgRecvPacket / Bank MsgSend),
     prioritizing cross-chain IBC messages over ordinary bank transfers.
     """
     payload: Optional[Dict[str, Any]] = None
+    proto_msgs: Optional[List[Dict[str, Any]]] = None
+
     if isinstance(raw_entry, dict):
         payload = raw_entry
     else:
@@ -340,6 +536,11 @@ def _try_decode_raw_entry(raw_entry: Any) -> Optional[Dict[str, Any]]:
                     payload = parsed
         except (UnicodeDecodeError, ValueError):
             payload = None
+
+        if payload is None:
+            proto_msgs = _try_decode_cosmos_protobuf(raw_bytes)
+            if proto_msgs:
+                payload = {"msgs": proto_msgs}
 
     if not payload:
         return None
@@ -382,6 +583,10 @@ def _try_decode_raw_entry(raw_entry: Any) -> Optional[Dict[str, Any]]:
     if raw_val is None:
         raw_val = payload.get("amount")
     value = _coerce_float(raw_val)
+    denom = _extract_cosmos_denom(raw_val) or (
+        str(payload.get("denom")).strip() if payload.get("denom") else None
+    )
+    asset_symbol, asset_address = _resolve_cosmos_asset(denom)
     source_chain = (
         payload.get("source_chain")
         or payload.get("sourceChain")
@@ -400,6 +605,8 @@ def _try_decode_raw_entry(raw_entry: Any) -> Optional[Dict[str, Any]]:
             "sender": sender,
             "receiver": receiver,
             "value": value,
+            "asset_symbol": asset_symbol,
+            "asset_address": asset_address,
             "source_chain": source_chain,
             "destination_chain": destination_chain,
         }
@@ -445,8 +652,8 @@ def normalize_transaction(
 ) -> Dict[str, Any]:
     """
     Normalize a raw QIE Tendermint or EVM RPC transaction payload into the
-    Transaction schema shape (with honest zero values for 0-QIE contract calls
-    and honest route labels that never misclassify plain payments as bridges).
+    Transaction schema shape (with honest zero values for 0-QIE contract calls,
+    preserved foreign denominations, and honest route labels).
     """
     tx = raw_tx if isinstance(raw_tx, dict) else {}
     raw_entry = tx.get("_raw_entry")
@@ -467,6 +674,10 @@ def normalize_transaction(
             value = decoded["value"]
             source_chain = decoded["source_chain"]
             destination_chain = decoded["destination_chain"]
+            if explicit_asset_symbol is None and decoded.get("asset_symbol") is not None:
+                explicit_asset_symbol = decoded["asset_symbol"]
+            if explicit_asset_address is None and decoded.get("asset_address") is not None:
+                explicit_asset_address = decoded["asset_address"]
         else:
             tx_hash = deterministic_raw_hash(raw_entry)
             sender = None
@@ -483,6 +694,16 @@ def normalize_transaction(
         original_to = receiver
         raw_val = tx.get("value") if tx.get("value") is not None else tx.get("amount")
         value = _coerce_float(raw_val)
+        if explicit_asset_symbol is None:
+            raw_denom = _extract_cosmos_denom(raw_val) or (
+                str(tx.get("denom")).strip() if tx.get("denom") else None
+            )
+            sym_from_denom, addr_from_denom = _resolve_cosmos_asset(raw_denom)
+            if sym_from_denom is not None:
+                explicit_asset_symbol = sym_from_denom
+            if explicit_asset_address is None and addr_from_denom is not None:
+                explicit_asset_address = addr_from_denom
+
         source_chain = tx.get("source_chain") or tx.get("sourceChain")
         destination_chain = (
             tx.get("destination_chain")
@@ -594,7 +815,8 @@ class IngestionWorker:
     persists Transaction + AnomalyDetection + Alert rows to the database.
 
     Persists block-height checkpoints to disk so restarts resume from the last
-    fully committed block without skipping downtime intervals.
+    fully committed block without skipping downtime intervals, and reconciles
+    delayed EVM execution receipts for pending transactions.
     """
 
     def __init__(
@@ -814,6 +1036,88 @@ class IngestionWorker:
                     logger.error("on_new_transaction callback raised during recovery: %s", exc)
         return len(recovered_events)
 
+    def reconcile_pending_evm_receipts(self, limit: int = 25) -> List[Dict[str, Any]]:
+        """
+        Re-check persisted PENDING EVM transactions via eth_getTransactionReceipt
+        so transactions whose receipts arrived after checkpoint advancement still
+        settle cleanly to `confirmed` or `failed`.
+        """
+        if (
+            not self.evm_rpc_enabled
+            or not hasattr(self.db_manager, "get_session")
+            or not hasattr(self.node_manager, "get_evm_transaction_receipt")
+        ):
+            return []
+
+        pending_snapshots: List[Dict[str, Any]] = []
+        try:
+            with self.db_manager.get_session() as session:
+                rows = (
+                    session.query(Transaction)
+                    .filter(
+                        Transaction.status == TransactionStatus.PENDING,
+                        Transaction.tx_hash.like("0x%"),
+                    )
+                    .order_by(Transaction.timestamp.desc(), Transaction.id.desc())
+                    .limit(limit)
+                    .all()
+                )
+                for row in rows:
+                    if "#" in (row.tx_hash or ""):
+                        continue
+                    pending_snapshots.append({
+                        "hash": row.tx_hash,
+                        "sender": row.sender,
+                        "receiver": row.receiver,
+                        "value": row.value,
+                        "source_chain": row.source_chain,
+                        "destination_chain": row.destination_chain,
+                        "asset_symbol": row.asset_symbol,
+                        "asset_address": row.asset_address,
+                        "timestamp": row.timestamp.isoformat() if row.timestamp else None,
+                    })
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Pending EVM receipt query skipped: %s", exc)
+            return []
+
+        reconciled: List[Dict[str, Any]] = []
+        for snap in pending_snapshots:
+            try:
+                receipt = self.node_manager.get_evm_transaction_receipt(
+                    snap["hash"], timeout=2
+                )
+            except Exception:  # noqa: BLE001
+                continue
+            if not isinstance(receipt, dict):
+                continue
+            receipt_status = receipt.get("status")
+            if receipt_status in (0, "0x0", "0x00", False):
+                final_status = "failed"
+            elif receipt_status in (1, "0x1", "0x01", True):
+                final_status = "confirmed"
+            else:
+                continue
+
+            raw_block = receipt.get("blockNumber")
+            height = None
+            if isinstance(raw_block, str) and raw_block.startswith(("0x", "0X")):
+                try:
+                    height = int(raw_block, 16)
+                except ValueError:
+                    height = None
+            elif isinstance(raw_block, int):
+                height = raw_block
+
+            updated = self._handle_raw({
+                **snap,
+                "_source": "block",
+                "status": final_status,
+                "height": height if height is not None else 1,
+            })
+            if updated is not None:
+                reconciled.append(updated)
+        return reconciled
+
     def poll_once(self) -> List[Dict[str, Any]]:
         """
         Execute a single polling iteration across Tendermint RPC, Standard
@@ -868,6 +1172,9 @@ class IngestionWorker:
                 normalized = self._handle_raw(raw)
                 if normalized is not None:
                     new_normalized.append(normalized)
+
+            # 5) Reconcile any previously delayed EVM receipts still marked pending.
+            new_normalized.extend(self.reconcile_pending_evm_receipts(limit=25))
 
         return new_normalized
 

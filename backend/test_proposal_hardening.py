@@ -3,6 +3,7 @@ Regression and proposal-hardening suite verifying all audit fixes against
 ValiGuard_AI_Proposal.md (FR1-FR6, NFRs, and security hardening).
 """
 
+import base64
 from datetime import datetime, timedelta
 import importlib.util
 import json
@@ -11,6 +12,7 @@ import sys
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import numpy as np
 import pytest
 
 BACKEND_DIR = Path(__file__).resolve().parent
@@ -23,6 +25,22 @@ def _load_launcher():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _pb_varint(value: int) -> bytes:
+    out = bytearray()
+    while True:
+        chunk = value & 0x7F
+        value >>= 7
+        if value:
+            out.append(chunk | 0x80)
+        else:
+            out.append(chunk)
+            return bytes(out)
+
+
+def _pb_ld(field_num: int, payload: bytes) -> bytes:
+    return _pb_varint((field_num << 3) | 2) + _pb_varint(len(payload)) + payload
 
 
 # --- 1. Auth & Config Hardening ---
@@ -181,6 +199,73 @@ def test_future_observations_do_not_corrupt_earlier_frequency_score():
     assert features[1] == 0.0
 
 
+def test_future_volume_observations_do_not_corrupt_earlier_score_and_explicit_fallback_reason():
+    from ml.anomaly_model import AnomalyModel
+
+    model = AnomalyModel(model_dir=str(BACKEND_DIR / "ml" / "models"))
+    assert model.is_loaded()
+
+    # 1. Seed 10 prior baseline observations of 100 QIE around 01:00
+    base_early = datetime(2026, 11, 10, 1, 0, 0)
+    for idx in range(10):
+        model.score(
+            SimpleNamespace(
+                tx_hash=f"0xprior{idx}",
+                sender=f"0xbase{idx}",
+                receiver="0xvault",
+                value=100.0,
+                timestamp=base_early + timedelta(minutes=idx),
+                asset_symbol="QIE",
+                asset_address=None,
+            )
+        )
+
+    # 2. Seed 10 FUTURE noon observations of 50,000 QIE at 12:00
+    base_noon = datetime(2026, 11, 10, 12, 0, 0)
+    for idx in range(10):
+        model.score(
+            SimpleNamespace(
+                tx_hash=f"0xfuture{idx}",
+                sender=f"0xwhale{idx}",
+                receiver="0xvault",
+                value=50000.0,
+                timestamp=base_noon + timedelta(minutes=idx),
+                asset_symbol="QIE",
+                asset_address=None,
+            )
+        )
+
+    # 3. Score an out-of-order 1,000 QIE transfer at 03:00 — future noon transfers must not dilute it
+    early_spike = model.score(
+        SimpleNamespace(
+            tx_hash="0xspike0300",
+            sender="0xattacker",
+            receiver="0xvault",
+            value=1000.0,
+            timestamp=datetime(2026, 11, 10, 3, 0, 0),
+            asset_symbol="QIE",
+            asset_address=None,
+        )
+    )
+    assert early_spike["risk_score"] >= 80
+    assert early_spike["severity"] == "critical"
+    assert "10.0x volume spike vs. baseline" in early_spike["reason"]
+
+    # 4. Explicit decision-score fallback when no named feature threshold prints
+    fallback_reason = model._generate_reason(
+        features=np.array([0.5, 0.0, 0.0, -1.0, 0.0, 1.0]),
+        risk_score=52,
+        prediction=-1,
+        value_spike_ratio=1.0,
+        watchlist_match=None,
+        value_available=True,
+        decision_score=-0.02,
+    )
+    assert "decision=-0.020" in fallback_reason
+    assert ">= 40" in fallback_reason
+    assert "Multiple risk indicators detected" not in fallback_reason
+
+
 def test_pending_and_confirmed_rescore_does_not_double_count_baseline():
     from ml.feature_extraction import FeatureExtractor
 
@@ -222,7 +307,7 @@ def test_unknown_value_is_excluded_from_value_history_and_not_zero_suppressed():
 def test_initial_reason_preserved_and_unscored_recovered(tmp_path):
     from core.scoring import rescore_unscored_transactions, score_and_persist_transaction
     from database.db import DatabaseConfig, DatabaseManager
-    from database.models import Alert, AnomalyDetection, Transaction, TransactionStatus
+    from database.models import Alert, AnomalyDetection, SeverityLevel, Transaction, TransactionStatus
     from test_mempool import UnavailableModel
     from test_scoring import ConfigurableModel
 
@@ -254,7 +339,7 @@ def test_initial_reason_preserved_and_unscored_recovered(tmp_path):
         assert tx.anomaly_score == 85.0
         assert tx.is_flagged is True
 
-    # 3. Re-score below threshold auto-resolves while preserving original trigger reason
+    # 3. Re-score below threshold auto-resolves while preserving trigger reason AND Critical tier
     ready_model.score_value = 15.0
     ready_model.reason = "Transaction within normal parameters"
     with db.get_session() as session:
@@ -275,9 +360,73 @@ def test_initial_reason_preserved_and_unscored_recovered(tmp_path):
         assert det.features_used["initial_reason"] == "12.0x volume spike vs. baseline"
         assert "Original trigger: 12.0x volume spike vs. baseline" in alt.message
         assert alt.is_resolved is True
+        assert alt.severity == SeverityLevel.CRITICAL
 
 
-# --- 3. Honest Bridge Classification, Multi-Movement, Multi-Msg IBC, Checkpoints & Receipts ---
+def test_alert_autoresolve_preserves_tier_and_captures_actual_trigger(tmp_path):
+    """A 10 -> 85 -> 10 sequence archives a Critical alert with the 85 trigger, not the initial 10."""
+    from core.scoring import score_and_persist_transaction
+    from database.db import DatabaseConfig, DatabaseManager
+    from database.models import Alert, AnomalyDetection, SeverityLevel, TransactionStatus
+    from test_scoring import ConfigurableModel
+
+    db = DatabaseManager(DatabaseConfig(f"sqlite:///{tmp_path / 'tier_trigger.db'}"))
+    db.init_db()
+
+    model = ConfigurableModel(score_value=10.0, reason="Transaction within normal parameters")
+    common = dict(
+        tx_hash="0xseq10_85_10",
+        source_chain="Ethereum",
+        destination_chain="QIE",
+        value=250.0,
+        sender="0xsender",
+        receiver="0xreceiver",
+    )
+
+    with db.get_session() as session:
+        score_and_persist_transaction(
+            session=session,
+            anomaly_model=model,
+            timestamp=datetime(2026, 11, 10, 10, 0, 0),
+            status=TransactionStatus.PENDING,
+            **common,
+        )
+        assert session.query(Alert).count() == 0
+
+    model.score_value = 85.0
+    model.reason = "10.0x volume spike vs. baseline"
+    with db.get_session() as session:
+        score_and_persist_transaction(
+            session=session,
+            anomaly_model=model,
+            timestamp=datetime(2026, 11, 10, 10, 1, 0),
+            status=TransactionStatus.PENDING,
+            **common,
+        )
+        alt = session.query(Alert).one()
+        assert alt.severity == SeverityLevel.CRITICAL
+        assert alt.is_resolved is False
+
+    model.score_value = 10.0
+    model.reason = "Transaction within normal parameters"
+    with db.get_session() as session:
+        score_and_persist_transaction(
+            session=session,
+            anomaly_model=model,
+            timestamp=datetime(2026, 11, 10, 10, 2, 0),
+            status=TransactionStatus.CONFIRMED,
+            **common,
+        )
+        det = session.query(AnomalyDetection).one()
+        alt = session.query(Alert).one()
+        assert alt.is_resolved is True
+        assert alt.severity == SeverityLevel.CRITICAL
+        assert det.features_used["alert_trigger_reason"] == "10.0x volume spike vs. baseline"
+        assert det.features_used["initial_reason"] == "10.0x volume spike vs. baseline"
+        assert "Original trigger: 10.0x volume spike vs. baseline" in alt.message
+
+
+# --- 3. Honest Bridge Classification, Protobuf IBC, Foreign Denom, Checkpoints & Receipts ---
 
 def test_plain_transfers_and_approvals_not_mislabeled_as_bridges(monkeypatch):
     from ingestion.worker import normalize_transaction
@@ -387,6 +536,110 @@ def test_cosmos_multimsg_detects_secondary_ibc_and_explorer_keeps_multiple_trans
     assert results[1]["hash"] == "0xsharedhash#log5"
 
 
+def test_protobuf_ibc_decode_foreign_denom_and_delayed_receipt_reconciliation(tmp_path):
+    from database.db import DatabaseConfig, DatabaseManager
+    from database.models import Transaction, TransactionStatus
+    from ingestion.worker import IngestionWorker, normalize_transaction
+    from test_alert_thresholds import FixedScoreModel
+
+    # 1. Wire-encoded Cosmos SDK protobuf Tx containing IBC MsgTransfer (5 QIE)
+    coin_pb = _pb_ld(1, b"uqie") + _pb_ld(2, b"5000000")
+    msg_pb = (
+        _pb_ld(1, b"transfer")
+        + _pb_ld(2, b"channel-0")
+        + _pb_ld(3, coin_pb)
+        + _pb_ld(4, b"qie1protosender")
+        + _pb_ld(5, b"cosmos1protoreceiver")
+    )
+    any_pb = _pb_ld(1, b"/ibc.applications.transfer.v1.MsgTransfer") + _pb_ld(2, msg_pb)
+    tx_pb = _pb_ld(1, _pb_ld(1, any_pb))
+    b64_tx = base64.b64encode(tx_pb).decode("ascii")
+
+    proto_norm = normalize_transaction({"_raw_entry": b64_tx})
+    assert proto_norm["sender"] == "qie1protosender"
+    assert proto_norm["receiver"] == "cosmos1protoreceiver"
+    assert pytest.approx(proto_norm["value"], rel=1e-6) == 5.0
+    assert proto_norm["asset_symbol"] == "QIE"
+    assert proto_norm["source_chain"] == "QIE"
+    assert proto_norm["destination_chain"] == "IBC (channel-0)"
+
+    # 2. Foreign Cosmos denomination (uatom) must NOT be mislabeled as QIE
+    foreign_ibc = {
+        "hash": "0xuatomibc",
+        "msgs": [{
+            "@type": "/ibc.applications.transfer.v1.MsgTransfer",
+            "sender": "qie1sender",
+            "receiver": "cosmos1dest",
+            "source_channel": "channel-2",
+            "token": {"amount": "5000000", "denom": "uatom"},
+        }],
+    }
+    foreign_norm = normalize_transaction({"_raw_entry": json.dumps(foreign_ibc)})
+    assert foreign_norm["asset_symbol"] == "uatom"
+    assert foreign_norm["asset_address"] == "cosmos:uatom"
+    assert foreign_norm["value"] == 5000000.0
+
+    # 3. Delayed EVM receipt reconciles after checkpoint advancement & restart
+    db = DatabaseManager(DatabaseConfig(f"sqlite:///{tmp_path / 'delayed_receipt.db'}"))
+    db.init_db()
+    checkpoint_file = tmp_path / "delayed_cp.json"
+
+    block_300 = {
+        "found": True,
+        "height": 300,
+        "transactions": [{
+            "hash": "0xdelayedreceipt1",
+            "from": "0x" + "11" * 20,
+            "to": "0x" + "22" * 20,
+            "value": hex(10**18),
+            "chainId": "0x7c6",
+            "blockNumber": hex(300),
+        }],
+    }
+    receipt_holder = {"value": None}
+    node = SimpleNamespace(
+        uses_tendermint_rpc=lambda: False,
+        is_public_qie_gateway=lambda: False,
+        get_evm_latest_block=lambda **_: block_300,
+        get_evm_block_by_number=lambda h, **_: block_300,
+        get_evm_transaction_receipt=lambda *args, **kwargs: receipt_holder["value"],
+    )
+
+    worker1 = IngestionWorker(
+        node_manager=node,
+        db_manager=db,
+        anomaly_model=FixedScoreModel(),
+        checkpoint_path=str(checkpoint_file),
+    )
+    worker1.mempool_enabled = False
+    worker1.evm_rpc_enabled = True
+
+    worker1.poll_once()  # missing receipt retry 1
+    worker1.poll_once()  # missing receipt retry 2
+    worker1.poll_once()  # retry 3 -> persisted pending, checkpoint advances to 300
+
+    with db.get_session() as session:
+        tx = session.query(Transaction).filter_by(tx_hash="0xdelayedreceipt1").one()
+        assert tx.status == TransactionStatus.PENDING
+    assert worker1._last_evm_block_height == 300
+
+    # Receipt arrives after restart; block 300 is already past checkpoint
+    receipt_holder["value"] = {"status": "0x1", "blockNumber": hex(300)}
+    worker2 = IngestionWorker(
+        node_manager=node,
+        db_manager=db,
+        anomaly_model=FixedScoreModel(),
+        checkpoint_path=str(checkpoint_file),
+    )
+    worker2.mempool_enabled = False
+    worker2.evm_rpc_enabled = True
+    worker2.poll_once()
+
+    with db.get_session() as session:
+        tx = session.query(Transaction).filter_by(tx_hash="0xdelayedreceipt1").one()
+        assert tx.status == TransactionStatus.CONFIRMED
+
+
 def test_missing_receipts_stay_pending_and_checkpoints_resume_across_restarts(tmp_path):
     from database.db import DatabaseConfig, DatabaseManager
     from ingestion.worker import IngestionWorker
@@ -486,3 +739,29 @@ def test_fr1_docker_entrypoint_and_validator_registration_honesty(tmp_path):
          patch.object(val_mgr, "verify_validator", return_value=None), \
          patch("qie_validator_manager.time.sleep", lambda *_: None):
         assert val_mgr.run_full_registration() is False
+
+
+def test_self_hosted_setup_verifies_local_loopback_not_public_gateway(tmp_path):
+    from qie_setup_manager import NodeConfig, QIESetupManager
+
+    cfg = NodeConfig(
+        rpc_endpoint="https://rpc.cosmos.directory/qie",
+        evm_rpc_endpoint="https://rpc1mainnet.qie.digital",
+        qie_home=str(tmp_path / "local_home"),
+    )
+    mgr = QIESetupManager(cfg)
+
+    with patch.object(mgr, "generate_dockerfile", return_value=True), \
+         patch.object(mgr, "generate_docker_compose", return_value=True), \
+         patch.object(mgr, "start_node", return_value=True), \
+         patch("qie_setup_manager.QIENodeManager") as mock_nm:
+        mock_nm.return_value.wait_for_sync.return_value = {"synced": True, "height": 123}
+        assert mgr.run_full_setup(target="docker", auto_start=True, wait_for_sync=True) is True
+        docker_kwargs = mock_nm.call_args.kwargs
+        assert docker_kwargs["rpc_url"] == "http://127.0.0.1:26657"
+        assert docker_kwargs["evm_rpc_url"] == "http://127.0.0.1:8545"
+        assert mgr.last_setup_report["rpc_url"] == "http://127.0.0.1:26657"
+
+        assert mgr.run_full_setup(target="remote", wait_for_sync=True) is True
+        remote_kwargs = mock_nm.call_args.kwargs
+        assert remote_kwargs["rpc_url"] == "https://rpc.cosmos.directory/qie"

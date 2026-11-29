@@ -39,7 +39,7 @@ except ImportError:
 
 # Canonical 4-tier severity scale (single source of truth, shared with app.py
 # and the ingestion worker).
-from core.severity import severity_from_score
+from core.severity import SEVERITY_THRESHOLDS, severity_from_score
 
 
 class AnomalyModel:
@@ -194,10 +194,14 @@ class AnomalyModel:
         try:
             watchlist_match = self.watchlist.match_transaction(transaction)
             tx_hash = getattr(transaction, "tx_hash", None)
+            tx_ts = getattr(transaction, "timestamp", None)
 
-            # Snapshot prior numeric values BEFORE extract_features updates rolling history.
+            # Snapshot causal prior numeric values BEFORE extract_features updates rolling history.
             if hasattr(active_extractor, "get_prior_values"):
-                historical_values = active_extractor.get_prior_values(tx_hash)
+                try:
+                    historical_values = active_extractor.get_prior_values(tx_hash, as_of=tx_ts)
+                except TypeError:
+                    historical_values = active_extractor.get_prior_values(tx_hash)
             else:
                 historical_values = list(getattr(active_extractor, "_value_history", ()))
 
@@ -207,9 +211,7 @@ class AnomalyModel:
                 else None
             )
             traffic_rate_ratio = (
-                active_extractor.compute_traffic_rate_ratio(
-                    getattr(transaction, "timestamp", None)
-                )
+                active_extractor.compute_traffic_rate_ratio(tx_ts)
                 if hasattr(active_extractor, "compute_traffic_rate_ratio")
                 else 1.0
             )
@@ -228,7 +230,7 @@ class AnomalyModel:
                     "receiver": getattr(transaction, "receiver", None),
                     "value": getattr(transaction, "value", None),
                     "tx_hash": tx_hash,
-                    "timestamp": getattr(transaction, "timestamp", None),
+                    "timestamp": tx_ts,
                     "asset_symbol": getattr(transaction, "asset_symbol", None),
                     "asset_address": getattr(transaction, "asset_address", None),
                 }
@@ -302,6 +304,7 @@ class AnomalyModel:
                 value_spike_ratio=value_spike_ratio,
                 watchlist_match=watchlist_match,
                 value_available=value_available,
+                decision_score=decision_score,
             )
             inference_latency_ms = round(
                 (time.perf_counter() - start_perf) * 1000.0, 3
@@ -362,6 +365,7 @@ class AnomalyModel:
         value_spike_ratio: Optional[float] = None,
         watchlist_match: Optional[Dict[str, str]] = None,
         value_available: bool = True,
+        decision_score: Optional[float] = None,
     ) -> str:
         """
         Generate human-readable audit reasoning for the anomaly score.
@@ -414,6 +418,13 @@ class AnomalyModel:
             reasons.append("moderately elevated activity")
 
         if not reasons:
+            if decision_score is not None:
+                tier = severity_from_score(risk_score)
+                threshold = int(SEVERITY_THRESHOLDS.get(tier, 40.0))
+                return (
+                    f"Multivariate Isolation Forest outlier "
+                    f"(decision={decision_score:.3f}, score={risk_score} >= {threshold})"
+                )
             return "Multiple risk indicators detected"
 
         return "; ".join(reasons[:3])
