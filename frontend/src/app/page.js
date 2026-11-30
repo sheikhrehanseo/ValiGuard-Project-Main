@@ -67,11 +67,6 @@ const SEVERITY_STYLES = {
 const TX_PAGE_SIZE = 15;
 const BRIDGE_PAGE_SIZE = 5;
 const VALIDATOR_PAGE_SIZE = 6;
-const TRAFFIC_METRICS = {
-    tx_count: { label: 'Tx Count', title: 'Network Transaction Count', description: 'All observed network transactions, counted once per hash.' },
-    total_volume: { label: 'Network QIE', title: 'Network QIE Volume', description: 'Observed native QIE amounts, including pending and failed transactions.' },
-    bridge_volume: { label: 'Bridge Liquidity', title: 'Bridge Liquidity (QIE)', description: 'Confirmed native QIE transferred on verified bridge routes.' },
-};
 
 function parseUtcDate(timestamp) {
     if (!timestamp) return null;
@@ -139,20 +134,38 @@ function resolveRiskBadgeStyle(tx) {
     return SEVERITY_STYLES[sev] || SEVERITY_STYLES.unscored;
 }
 
+function mapTrafficHistory(historyRows) {
+    if (!Array.isArray(historyRows)) return [];
+    return historyRows.map((item) => {
+        const fullDate = String(item.date || '');
+        return {
+            date: fullDate.length >= 10 ? fullDate.slice(5, 10) : fullDate,
+            fullDate,
+            count: Number(item.tx_count ?? item.total_transactions ?? 0),
+            volume: Number(item.total_volume ?? 0),
+            bridgeVolume: Number(item.bridge_volume ?? 0),
+        };
+    });
+}
+
 function generateLast7DaysVolumeHistory() {
     const history = [];
     const baseCounts = [180, 210, 195, 240, 220, 265, 310];
     const baseVolumes = [24500, 31200, 28900, 42100, 36800, 48400, 55900];
+    const baseBridgeVolumes = [14200, 18900, 16400, 25300, 21500, 29800, 34100];
 
-    const bridgeVolumes = [5400, 8120, 6100, 9350, 7600, 11040, 12700];
     for (let i = 6; i >= 0; i--) {
         const d = new Date();
         d.setUTCDate(d.getUTCDate() - i);
+        const yyyy = d.getUTCFullYear();
+        const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+        const dd = String(d.getUTCDate()).padStart(2, '0');
         history.push({
-            date: d.toISOString().slice(0, 10),
-            tx_count: baseCounts[6 - i],
-            total_volume: baseVolumes[6 - i],
-            bridge_volume: bridgeVolumes[6 - i],
+            date: `${mm}-${dd}`,
+            fullDate: `${yyyy}-${mm}-${dd}`,
+            count: baseCounts[6 - i],
+            volume: baseVolumes[6 - i],
+            bridgeVolume: baseBridgeVolumes[6 - i],
         });
     }
     return history;
@@ -172,10 +185,10 @@ export default function Dashboard() {
     const [backendStatus, setBackendStatus] = useState('unknown');
     const [modelLoaded, setModelLoaded] = useState(true);
     const [socketConnected, setSocketConnected] = useState(false);
-    const [trafficMetric, setTrafficMetric] = useState('tx_count');
+    const [trafficMetric, setTrafficMetric] = useState('count'); // 'count' | 'network' | 'bridge'
     const [toastAlerts, setToastAlerts] = useState([]);
 
-    // Validator & Node State
+    // Validator & Node State (synced: true | false | null for unknown)
     const [stats, setStats] = useState({
         activeBridges: null,
         anomalies24h: null,
@@ -184,7 +197,8 @@ export default function Dashboard() {
     });
 
     const [nodeStatus, setNodeStatus] = useState({
-        synced: false,
+        online: null,
+        synced: null,
         height: null,
         moniker: null,
         network: null
@@ -222,8 +236,11 @@ export default function Dashboard() {
     const [alertTotal, setAlertTotal] = useState(0);
     const alertRequest = useRef(0);
     const anomalyRequest = useRef(0);
+    const dailyStatsRequest = useRef(0);
+    const txHistoryRequest = useRef(0);
     const refreshAlertDataRef = useRef(null);
-    const dailyStatsRefresh = useRef({ running: false, pending: false });
+    const refreshDailyStatsRef = useRef(null);
+    const refreshTxPageRef = useRef(null);
     const txPageRef = useRef(txPage);
     txPageRef.current = txPage;
     const toastTimersRef = useRef(new Map());
@@ -258,7 +275,6 @@ export default function Dashboard() {
     const handleWalletConnect = (address) => {
         setWalletAddress(address);
         if (!address) {
-            dailyStatsRefresh.current = { running: false, pending: false };
             setSocketConnected(false);
             setIsOperator(dataSource === 'MOCK');
         }
@@ -305,10 +321,14 @@ export default function Dashboard() {
                         setModelLoaded(statusData.data.model_loaded);
                     }
                     if (statusData.data.node) {
+                        const healthy = statusData.data.node.healthy;
                         setNodeStatus(prev => ({
                             ...prev,
+                            online: typeof statusData.data.node.online === 'boolean'
+                                ? statusData.data.node.online
+                                : prev.online,
                             height: statusData.data.node.height ?? prev.height,
-                            synced: !!statusData.data.node.healthy
+                            synced: typeof healthy === 'boolean' ? healthy : null
                         }));
                     }
                 }
@@ -328,12 +348,17 @@ export default function Dashboard() {
         const authed = typeof window !== 'undefined' && (!!walletAddress || isAuthenticated());
         if (!authed) return;
 
+        const requestId = ++txHistoryRequest.current;
         try {
             const offset = (pageToFetch - 1) * TX_PAGE_SIZE;
-            const histRes = await authedFetch(`/api/v1/bridge/history?limit=${TX_PAGE_SIZE}&offset=${offset}`);
+            const histRes = await authedFetch(`/api/v1/bridge/history?limit=${TX_PAGE_SIZE}&offset=${offset}&sort=recent`);
             if (histRes.ok) {
                 const histData = await histRes.json();
-                if (histData.success && Array.isArray(histData.data?.transactions)) {
+                if (
+                    histData.success &&
+                    Array.isArray(histData.data?.transactions) &&
+                    requestId === txHistoryRequest.current
+                ) {
                     setTxTotal(histData.data.total ?? histData.data.transactions.length);
                     const mappedTxs = histData.data.transactions.map(tx => {
                         const txHash = tx.tx_hash || tx.transaction_hash || '';
@@ -373,83 +398,92 @@ export default function Dashboard() {
         } catch (error) { console.warn('Anomaly count refresh failed:', error); }
     }, [dataSource, walletAddress]);
 
-    // Polls and post-commit socket events share one authoritative traffic snapshot.
-    const fetchDailyStats = useCallback(async () => {
-        const refresh = dailyStatsRefresh.current;
-        refresh.pending = true;
-        if (refresh.running) return;
-        refresh.running = true;
+    // Refresh canonical daily stats, 7-day traffic_history, and bridge route aggregates
+    const fetchDailyStatsOnly = useCallback(async () => {
+        if (dataSource !== 'REAL' || !(walletAddress || isAuthenticated())) return;
+        const requestId = ++dailyStatsRequest.current;
         try {
-            do {
-                refresh.pending = false;
-                const response = await authedFetch('/api/v1/analytics/daily-stats');
-                if (!response.ok) return;
-                const { success, data } = await response.json();
-                if (!success || !data || refresh !== dailyStatsRefresh.current) return;
-                setDailyStats(data);
-                setVolumeHistory(data.traffic_history);
-                setBridgeRoutes(data.bridge_routes);
-                setPeakTps(data.peak_tps ?? null);
+            const statsRes = await authedFetch('/api/v1/analytics/daily-stats');
+            if (!statsRes.ok) return;
+            const statsData = await statsRes.json();
+            if (statsData.success && statsData.data && requestId === dailyStatsRequest.current) {
+                const payload = statsData.data;
+                setDailyStats(payload);
+                setPeakTps(payload.peak_tps ?? null);
+                if (Array.isArray(payload.traffic_history) && payload.traffic_history.length > 0) {
+                    setVolumeHistory(mapTrafficHistory(payload.traffic_history));
+                }
+                if (Array.isArray(payload.bridge_routes)) {
+                    setBridgeRoutes(payload.bridge_routes);
+                }
                 setStats(prev => ({
                     ...prev,
-                    activeBridges: data.active_bridges ?? prev.activeBridges,
-                    validationRate: data.low_risk_rate ?? null,
+                    activeBridges: payload.active_bridges ?? prev.activeBridges,
+                    validationRate: payload.low_risk_rate ?? null
                 }));
-            } while (refresh.pending);
+            }
         } catch (error) {
-            console.warn('Daily traffic refresh failed:', error);
-        } finally {
-            refresh.running = false;
+            console.warn('Daily stats refresh failed:', error);
         }
-    }, []);
+    }, [dataSource, walletAddress]);
 
     // Authenticated data fetcher (runs only when wallet is connected)
     const fetchProtectedRealData = useCallback(async () => {
         const authed = typeof window !== 'undefined' && (!!walletAddress || isAuthenticated());
         if (!authed) return;
 
-        try {
-            setBackendStatus('online');
+        setBackendStatus('online');
 
-            fetchAnomalyCount();
-            fetchDailyStats();
-
-            // 2. Fetch Model Accuracy
-            const modelRes = await authedFetch('/api/v1/analytics/model-accuracy');
-            if (modelRes.ok) {
-                const modelData = await modelRes.json();
-                if (modelData.success && modelData.data) {
-                    const rawAcc = modelData.data.accuracy;
-                    const normalizedAcc = rawAcc == null
-                        ? null
-                        : (rawAcc <= 1 ? Number((rawAcc * 100).toFixed(2)) : Number(Number(rawAcc).toFixed(2)));
-                    setStats(prev => ({
-                        ...prev,
-                        modelAccuracy: normalizedAcc,
-                    }));
+        const fetchModelAccuracy = async () => {
+            try {
+                const modelRes = await authedFetch('/api/v1/analytics/model-accuracy');
+                if (modelRes.ok) {
+                    const modelData = await modelRes.json();
+                    if (modelData.success && modelData.data) {
+                        const rawAcc = modelData.data.accuracy;
+                        const normalizedAcc = rawAcc == null
+                            ? null
+                            : (rawAcc <= 1 ? Number((rawAcc * 100).toFixed(2)) : Number(Number(rawAcc).toFixed(2)));
+                        setStats(prev => ({
+                            ...prev,
+                            modelAccuracy: normalizedAcc,
+                        }));
+                    }
                 }
+            } catch (err) {
+                console.warn("Model accuracy fetch failed:", err);
             }
+        };
 
-            // 3. Fetch Validator Stats
-            const valRes = await authedFetch('/api/v1/analytics/validator-stats');
-            if (valRes.ok) {
-                const valData = await valRes.json();
-                if (valData.success && valData.data) {
-                    setValidatorStats(valData.data);
-                    setStats(prev => ({
-                        ...prev,
-                        activeBridges: valData.data.active_bridges ?? prev.activeBridges ?? valData.data.active_validators
-                    }));
+        const fetchValidatorStats = async () => {
+            try {
+                const valRes = await authedFetch('/api/v1/analytics/validator-stats');
+                if (valRes.ok) {
+                    const valData = await valRes.json();
+                    if (valData.success && valData.data) {
+                        setValidatorStats(valData.data);
+                        if (Array.isArray(valData.data.bridge_routes) && valData.data.bridge_routes.length > 0) {
+                            setBridgeRoutes(valData.data.bridge_routes);
+                        }
+                        setStats(prev => ({
+                            ...prev,
+                            activeBridges: valData.data.active_bridges ?? prev.activeBridges ?? valData.data.active_validators
+                        }));
+                    }
                 }
+            } catch (err) {
+                console.warn("Validator stats fetch failed:", err);
             }
+        };
 
-            // 4. Fetch current page of Transaction History
-            await fetchTransactionPage(txPage);
-
-        } catch (error) {
-            console.warn("Protected telemetry fetch warning:", error);
-        }
-    }, [walletAddress, txPage, fetchTransactionPage, fetchAnomalyCount, fetchDailyStats]);
+        await Promise.allSettled([
+            fetchAnomalyCount(),
+            fetchDailyStatsOnly(),
+            fetchModelAccuracy(),
+            fetchValidatorStats(),
+            fetchTransactionPage(txPage),
+        ]);
+    }, [walletAddress, txPage, fetchTransactionPage, fetchAnomalyCount, fetchDailyStatsOnly]);
 
     // When user clicks a transaction page number in REAL mode, fetch immediately
     useEffect(() => {
@@ -500,6 +534,8 @@ export default function Dashboard() {
     }, [alertFilterSeverity, alertFilterResolved, alertFilterTxHash, alertFilterFrom, alertFilterTo]);
 
     refreshAlertDataRef.current = () => Promise.all([fetchAnomalyCount(), fetchFilteredAlerts({ silent: true })]);
+    refreshDailyStatsRef.current = () => fetchDailyStatsOnly();
+    refreshTxPageRef.current = () => fetchTransactionPage(txPageRef.current);
 
     // Handle Single Alert Resolution
     const handleResolveAlert = async (alertId) => {
@@ -564,6 +600,7 @@ export default function Dashboard() {
             setModelLoaded(true);
             setIsOperator(true);
             setNodeStatus({
+                online: true,
                 synced: true,
                 height: 1245032,
                 moniker: 'ValiGuard AI Validator (demo)',
@@ -585,10 +622,10 @@ export default function Dashboard() {
             });
             setVolumeHistory(prev => prev.length > 0 ? prev : generateLast7DaysVolumeHistory());
             setBridgeRoutes(prev => prev.length > 0 ? prev : [
-                { chain: 'Ethereum', status: 'active', transactions: 620, volume: 145200.5, settled_volume: 109240.5, flagged: 1, is_verified_bridge: true },
-                { chain: 'BSC', status: 'active', transactions: 410, volume: 68400.0, settled_volume: 58280, flagged: 0, is_verified_bridge: true },
-                { chain: 'Polygon', status: 'active', transactions: 290, volume: 41200.0, settled_volume: 23940, flagged: 0, is_verified_bridge: true },
-                { chain: 'Avalanche', status: 'active', transactions: 100, volume: 13000.0, settled_volume: 8300, flagged: 0, is_verified_bridge: true }
+                { chain: 'Ethereum', status: 'active', transactions: 620, volume: 145200.5, settled_volume: 138400.0, flagged: 1, is_verified_bridge: true },
+                { chain: 'BSC', status: 'active', transactions: 410, volume: 68400.0, settled_volume: 65100.0, flagged: 0, is_verified_bridge: true },
+                { chain: 'Polygon', status: 'active', transactions: 290, volume: 41200.0, settled_volume: 39800.0, flagged: 0, is_verified_bridge: true },
+                { chain: 'Avalanche', status: 'active', transactions: 100, volume: 13000.0, settled_volume: 12400.0, flagged: 0, is_verified_bridge: true }
             ]);
             setValidatorStats(prev => prev.total_validators ? prev : {
                 total_validators: 6,
@@ -701,9 +738,8 @@ export default function Dashboard() {
                 const amtNum = isZeroValCall ? 0 : parseFloat((Math.random() * 450 + 10).toFixed(2));
                 const randomHex = Math.random().toString(16).substring(2, 10);
                 const mockStatus = Math.random() < 0.25 ? 'pending' : 'confirmed';
+                const isSettledBridge = chosenType === 'Cross-Chain Bridge' && mockStatus === 'confirmed';
 
-                const bridgeTransfer = chosenType === 'Cross-Chain Bridge';
-                const settledQie = bridgeTransfer && mockStatus === 'confirmed' ? amtNum : 0;
                 const newTx = {
                     hash: `0x${randomHex}...`,
                     full_hash: `0x${randomHex}${Math.random().toString(16).substring(2, 24)}`,
@@ -765,9 +801,9 @@ export default function Dashboard() {
                     const lastIdx = updated.length - 1;
                     updated[lastIdx] = {
                         ...updated[lastIdx],
-                        tx_count: updated[lastIdx].tx_count + 1,
-                        total_volume: updated[lastIdx].total_volume + amtNum,
-                        bridge_volume: updated[lastIdx].bridge_volume + settledQie,
+                        count: (updated[lastIdx].count || 0) + 1,
+                        volume: Math.round((updated[lastIdx].volume || 0) + amtNum),
+                        bridgeVolume: Math.round((updated[lastIdx].bridgeVolume || 0) + (isSettledBridge ? amtNum : 0)),
                     };
                     return updated;
                 });
@@ -775,19 +811,21 @@ export default function Dashboard() {
                 setPipelineLatency(40 + Math.floor(Math.random() * 6));
                 setWsDeliveryLatency(8 + Math.floor(Math.random() * 12));
 
-                setBridgeRoutes(prev => {
-                    if (!bridgeTransfer || prev.length === 0) return prev;
-                    const idx = Math.floor(Math.random() * prev.length);
-                    const updated = [...prev];
-                    updated[idx] = {
-                        ...updated[idx],
-                        transactions: (updated[idx].transactions || 0) + 1,
-                        volume: updated[idx].volume + amtNum,
-                        settled_volume: updated[idx].settled_volume + settledQie,
-                        flagged: (mockSev === 'high' || mockSev === 'critical') ? updated[idx].flagged + 1 : updated[idx].flagged
-                    };
-                    return updated;
-                });
+                if (chosenType === 'Cross-Chain Bridge') {
+                    setBridgeRoutes(prev => {
+                        if (!prev || prev.length === 0) return prev;
+                        const idx = Math.floor(Math.random() * prev.length);
+                        const updated = [...prev];
+                        updated[idx] = {
+                            ...updated[idx],
+                            transactions: (updated[idx].transactions || 0) + 1,
+                            volume: Math.round((updated[idx].volume || 0) + amtNum),
+                            settled_volume: Math.round((updated[idx].settled_volume || 0) + (isSettledBridge ? amtNum : 0)),
+                            flagged: (mockSev === 'high' || mockSev === 'critical') ? updated[idx].flagged + 1 : updated[idx].flagged
+                        };
+                        return updated;
+                    });
+                }
             }, 3000);
         } else {
             fetchPublicNodeStatus();
@@ -815,6 +853,13 @@ export default function Dashboard() {
         }
     }, [activeSection, walletAddress, fetchFilteredAlerts]);
 
+    // When switching to Transactions tab in REAL mode, refresh current page immediately
+    useEffect(() => {
+        if (dataSource === 'REAL' && activeSection === 'transactions' && (walletAddress || isAuthenticated())) {
+            fetchTransactionPage(txPage);
+        }
+    }, [activeSection, dataSource, walletAddress, txPage, fetchTransactionPage]);
+
     // WebSocket live feed
     useEffect(() => {
         if (dataSource !== 'REAL' || !(walletAddress || isAuthenticated())) return;
@@ -822,20 +867,20 @@ export default function Dashboard() {
         const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
         let disposed = false;
         let refreshTimer = null;
-        let trafficTimer = null;
-        const scheduleTrafficRefresh = () => {
-            if (trafficTimer !== null) return;
-            trafficTimer = setTimeout(() => {
-                trafficTimer = null;
-                if (!disposed) fetchDailyStats();
-            }, 500);
-        };
+        let statsRefreshTimer = null;
         const scheduleAlertRefresh = () => {
             if (refreshTimer !== null) return;
             refreshTimer = setTimeout(() => {
                 refreshTimer = null;
                 if (!disposed) refreshAlertDataRef.current?.();
             }, 150);
+        };
+        const scheduleStatsRefresh = () => {
+            if (statsRefreshTimer !== null) return;
+            statsRefreshTimer = setTimeout(() => {
+                statsRefreshTimer = null;
+                if (!disposed) refreshDailyStatsRef.current?.();
+            }, 250);
         };
         const socket = io(API_BASE, {
             transports: ['websocket', 'polling'],
@@ -858,12 +903,12 @@ export default function Dashboard() {
         socket.on('connect', () => {
             setBackendStatus('online');
             setSocketConnected(true);
-            scheduleTrafficRefresh();
+            refreshTxPageRef.current?.();
         });
 
         socket.on('new_transaction', (tx) => {
-            scheduleTrafficRefresh();
             scheduleAlertRefresh();
+            scheduleStatsRefresh();
             if (tx.emitted_at_ms != null) {
                 const deliveryMs = Math.max(0, Date.now() - Number(tx.emitted_at_ms));
                 setWsDeliveryLatency(deliveryMs);
@@ -896,6 +941,7 @@ export default function Dashboard() {
 
         socket.on('new_anomaly', (anomaly) => {
             scheduleAlertRefresh();
+            scheduleStatsRefresh();
             setTransactions(prev => prev.map(tx => (
                 tx.full_hash === anomaly.tx_hash
                     ? { ...tx, severity: anomaly.severity, model_unavailable: false }
@@ -947,8 +993,9 @@ export default function Dashboard() {
         socket.on('node_status', (ns) => {
             setNodeStatus(prev => ({
                 ...prev,
+                online: typeof ns.online === 'boolean' ? ns.online : prev.online,
                 height: ns.height ?? prev.height,
-                synced: !!ns.healthy,
+                synced: typeof ns.healthy === 'boolean' ? ns.healthy : null,
             }));
         });
 
@@ -956,10 +1003,10 @@ export default function Dashboard() {
             disposed = true;
             setSocketConnected(false);
             clearTimeout(refreshTimer);
-            clearTimeout(trafficTimer);
+            clearTimeout(statsRefreshTimer);
             socket.disconnect();
         };
-    }, [dataSource, walletAddress, fetchDailyStats]);
+    }, [dataSource, walletAddress]);
 
     const isAuthed = mounted && (dataSource === 'MOCK' || (typeof window !== 'undefined' && (!!walletAddress || isAuthenticated())));
 
@@ -973,13 +1020,28 @@ export default function Dashboard() {
         critical: Math.round(((severityCounts.critical || 0) / totalSeverityDetections) * 100),
     } : { low: 0, medium: 0, high: 0, critical: 0 };
 
-    const hasTrafficVolume = volumeHistory.some(day => day.tx_count > 0);
-    const selectedMetric = TRAFFIC_METRICS[trafficMetric];
-    const isCount = trafficMetric === 'tx_count';
-    const liquidityRoutes = bridgeRoutes
-        .filter(route => route.is_verified_bridge && route.settled_volume > 0)
-        .sort((a, b) => b.settled_volume - a.settled_volume)
-        .slice(0, 8);
+    const hasTrafficCount = volumeHistory.some(v => (v.count || 0) > 0);
+    const hasNetworkQie = volumeHistory.some(v => Number(v.volume || 0) > 0);
+    const hasBridgeLiquidity = volumeHistory.some(v => Number(v.bridgeVolume || 0) > 0);
+    const activeSeriesHasData = trafficMetric === 'bridge'
+        ? hasBridgeLiquidity
+        : trafficMetric === 'network'
+            ? hasNetworkQie
+            : hasTrafficCount;
+
+    const verifiedBridgeRoutes = useMemo(
+        () => bridgeRoutes.filter(r => r.is_verified_bridge),
+        [bridgeRoutes]
+    );
+    const hasSettledRouteLiquidity = verifiedBridgeRoutes.some(r => Number(r.settled_volume || 0) > 0);
+
+    const nodeSyncMeta = nodeStatus.synced === true
+        ? { label: 'Synced', dot: 'bg-green-400 animate-pulse', text: 'text-green-400' }
+        : nodeStatus.synced === false
+            ? { label: 'Syncing...', dot: 'bg-yellow-400 animate-pulse', text: 'text-yellow-400' }
+            : nodeStatus.online === false
+                ? { label: 'Offline', dot: 'bg-red-400', text: 'text-red-400' }
+                : { label: 'Sync Unknown', dot: 'bg-slate-400', text: 'text-slate-400' };
 
     useEffect(() => {
         if (dataSource !== 'MOCK') return;
@@ -1093,7 +1155,7 @@ export default function Dashboard() {
                 <div className="mx-4 mt-6 p-4 bg-slate-700/50 rounded-xl border border-slate-600/50 backdrop-blur-sm">
                     <div className="flex items-center justify-between mb-2">
                         <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">QIE Node</span>
-                        <div className={`w-2 h-2 rounded-full ${nodeStatus.synced ? 'bg-green-400 animate-pulse' : 'bg-yellow-400 animate-pulse'}`}></div>
+                        <div className={`w-2 h-2 rounded-full ${nodeSyncMeta.dot}`}></div>
                     </div>
                     <div className="space-y-1">
                         <div className="flex justify-between text-xs">
@@ -1104,8 +1166,8 @@ export default function Dashboard() {
                         </div>
                         <div className="flex justify-between text-xs">
                             <span className="text-slate-500">Status</span>
-                            <span className={nodeStatus.synced ? 'text-green-400' : 'text-yellow-400'}>
-                                {nodeStatus.synced ? 'Synced' : 'Syncing...'}
+                            <span className={nodeSyncMeta.text}>
+                                {nodeSyncMeta.label}
                             </span>
                         </div>
                     </div>
@@ -1227,20 +1289,20 @@ export default function Dashboard() {
                             <div className="text-right hidden md:block">
                                 <div className="text-sm text-slate-500">Pipeline status</div>
                                 <div className={`font-mono text-sm flex items-center gap-1.5 justify-end ${dataSource === 'MOCK'
-                                        ? 'text-blue-400'
-                                        : backendStatus === 'offline'
-                                            ? 'text-red-400'
-                                            : socketConnected
-                                                ? 'text-emerald-400'
-                                                : 'text-amber-400'
+                                    ? 'text-blue-400'
+                                    : backendStatus === 'offline'
+                                        ? 'text-red-400'
+                                        : socketConnected
+                                            ? 'text-emerald-400'
+                                            : 'text-amber-400'
                                     }`}>
                                     <span className={`w-1.5 h-1.5 rounded-full ${dataSource === 'MOCK'
-                                            ? 'bg-blue-400'
-                                            : backendStatus === 'offline'
-                                                ? 'bg-red-400'
-                                                : socketConnected
-                                                    ? 'bg-emerald-400 animate-pulse'
-                                                    : 'bg-amber-400'
+                                        ? 'bg-blue-400'
+                                        : backendStatus === 'offline'
+                                            ? 'bg-red-400'
+                                            : socketConnected
+                                                ? 'bg-emerald-400 animate-pulse'
+                                                : 'bg-amber-400'
                                         }`}></span>
                                     {dataSource === 'MOCK'
                                         ? 'Demo feed active'
@@ -1282,23 +1344,45 @@ export default function Dashboard() {
                                             <div className="flex flex-wrap justify-between items-center gap-2 mb-4">
                                                 <div>
                                                     <h3 className="text-lg font-semibold text-white">
-                                                        {selectedMetric.title} (Last 7 Days)
+                                                        {trafficMetric === 'bridge'
+                                                            ? 'Settled Bridge Liquidity (Last 7 Days)'
+                                                            : trafficMetric === 'network'
+                                                                ? 'Network QIE Volume (Last 7 Days)'
+                                                                : 'Transaction Count (Last 7 Days)'}
                                                     </h3>
-                                                    <span className="text-xs text-slate-400">{selectedMetric.description}</span>
+                                                    <span className="text-xs text-slate-400 font-mono">
+                                                        {trafficMetric === 'bridge'
+                                                            ? 'Confirmed QIE on verified bridge & IBC routes'
+                                                            : trafficMetric === 'network'
+                                                                ? 'Observed transaction amounts in QIE (all statuses)'
+                                                                : 'Distinct network transactions (daily-stats)'}
+                                                    </span>
                                                 </div>
-                                                <div role="group" aria-label="Traffic metric" className="inline-flex flex-wrap bg-slate-900 rounded-lg p-1 border border-slate-700 text-xs">
-                                                    {Object.entries(TRAFFIC_METRICS).map(([key, metric]) => (
-                                                        <button
-                                                            key={key}
-                                                            type="button"
-                                                            aria-pressed={trafficMetric === key}
-                                                            title={metric.description}
-                                                            onClick={() => setTrafficMetric(key)}
-                                                            className={`px-2.5 py-1 rounded-md font-medium transition-colors ${trafficMetric === key ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`}
-                                                        >
-                                                            {metric.label}
-                                                        </button>
-                                                    ))}
+                                                <div className="inline-flex bg-slate-900 rounded-lg p-1 border border-slate-700 text-xs">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setTrafficMetric('count')}
+                                                        title="All observed network transactions, counted once per hash"
+                                                        className={`px-2.5 py-1 rounded-md font-medium transition-colors ${trafficMetric === 'count' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                                                    >
+                                                        Tx Count
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setTrafficMetric('network')}
+                                                        title="Observed transaction amounts in QIE (includes pending and failed)"
+                                                        className={`px-2.5 py-1 rounded-md font-medium transition-colors ${trafficMetric === 'network' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                                                    >
+                                                        Network QIE
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setTrafficMetric('bridge')}
+                                                        title="Confirmed QIE volume on verified bridge and IBC routes only"
+                                                        className={`px-2.5 py-1 rounded-md font-medium transition-colors ${trafficMetric === 'bridge' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                                                    >
+                                                        Bridge Liquidity
+                                                    </button>
                                                 </div>
                                             </div>
                                             <div className="h-64 w-full">
@@ -1316,25 +1400,58 @@ export default function Dashboard() {
                                                             Connect Wallet
                                                         </button>
                                                     </div>
-                                                ) : !hasTrafficVolume ? (
+                                                ) : !activeSeriesHasData ? (
                                                     <div className="h-full flex flex-col items-center justify-center text-slate-500 text-center p-4">
                                                         <BarChart3 className="w-8 h-8 mb-2 opacity-30" />
-                                                        <p className="text-sm font-medium">No network transactions recorded in this period</p>
+                                                        <p className="text-sm font-medium">
+                                                            {trafficMetric === 'bridge'
+                                                                ? 'No settled bridge liquidity recorded in the last 7 days'
+                                                                : trafficMetric === 'network'
+                                                                    ? 'No native QIE volume recorded in the last 7 days'
+                                                                    : 'No transaction volume recorded'}
+                                                        </p>
+                                                        <p className="text-xs text-slate-600 mt-1">
+                                                            {trafficMetric === 'bridge'
+                                                                ? 'Only confirmed QIE transfers on verified bridge or IBC routes appear here.'
+                                                                : 'Series values will populate as transactions are validated.'}
+                                                        </p>
                                                     </div>
                                                 ) : (
                                                     <Line
                                                         data={{
-                                                            labels: volumeHistory.map(day => day.date.slice(5)),
+                                                            labels: volumeHistory.map(v => v.date),
                                                             datasets: [
                                                                 {
-                                                                    label: isCount ? 'Transactions' : selectedMetric.title,
-                                                                    data: volumeHistory.map(day => day[trafficMetric]),
+                                                                    label: trafficMetric === 'bridge'
+                                                                        ? 'Settled Bridge Liquidity (QIE)'
+                                                                        : trafficMetric === 'network'
+                                                                            ? 'Network QIE Volume (Observed)'
+                                                                            : 'Transactions',
+                                                                    data: volumeHistory.map(v => (
+                                                                        trafficMetric === 'bridge'
+                                                                            ? Number(v.bridgeVolume || 0)
+                                                                            : trafficMetric === 'network'
+                                                                                ? Number(v.volume || 0)
+                                                                                : (v.count || 0)
+                                                                    )),
                                                                     fill: true,
-                                                                    backgroundColor: isCount ? 'rgba(59, 130, 246, 0.2)' : 'rgba(16, 185, 129, 0.2)',
-                                                                    borderColor: isCount ? '#3b82f6' : '#10b981',
+                                                                    backgroundColor: trafficMetric === 'bridge'
+                                                                        ? 'rgba(16, 185, 129, 0.2)'
+                                                                        : trafficMetric === 'network'
+                                                                            ? 'rgba(99, 102, 241, 0.2)'
+                                                                            : 'rgba(59, 130, 246, 0.2)',
+                                                                    borderColor: trafficMetric === 'bridge'
+                                                                        ? '#10b981'
+                                                                        : trafficMetric === 'network'
+                                                                            ? '#6366f1'
+                                                                            : '#3b82f6',
                                                                     tension: 0.3,
                                                                     pointRadius: 3,
-                                                                    pointBackgroundColor: isCount ? '#3b82f6' : '#10b981'
+                                                                    pointBackgroundColor: trafficMetric === 'bridge'
+                                                                        ? '#10b981'
+                                                                        : trafficMetric === 'network'
+                                                                            ? '#6366f1'
+                                                                            : '#3b82f6'
                                                                 }
                                                             ]
                                                         }}
@@ -1353,7 +1470,7 @@ export default function Dashboard() {
                                                                 y: {
                                                                     beginAtZero: true,
                                                                     grid: { color: '#334155', drawBorder: false },
-                                                                    ticks: { color: '#94a3b8', precision: isCount ? 0 : undefined }
+                                                                    ticks: { color: '#94a3b8', precision: trafficMetric === 'count' ? 0 : undefined }
                                                                 }
                                                             }
                                                         }}
@@ -1490,7 +1607,7 @@ export default function Dashboard() {
                                                         Validator Health & Voting Power
                                                     </h3>
                                                     <p className="text-xs text-slate-400">
-                                                        Node {nodeStatus.height != null ? `#${nodeStatus.height.toLocaleString()}` : '—'} • Avg Uptime: {validatorStats.avg_uptime != null ? `${validatorStats.avg_uptime}%` : '—'}
+                                                        Node {nodeStatus.height != null ? `#${nodeStatus.height.toLocaleString()}` : '—'} • {nodeSyncMeta.label} • Avg Uptime: {validatorStats.avg_uptime != null ? `${validatorStats.avg_uptime}%` : '—'}
                                                     </p>
                                                 </div>
                                                 <button
@@ -2183,7 +2300,7 @@ export default function Dashboard() {
                                         <div className="flex justify-between items-center mb-6">
                                             <div>
                                                 <h3 className="text-lg font-bold text-white">Network Traffic Load (Last 7 Days)</h3>
-                                                <p className="text-xs text-slate-400 mt-0.5">Real daily transaction counts from database</p>
+                                                <p className="text-xs text-slate-400 mt-0.5">Distinct daily network transactions from database</p>
                                             </div>
                                         </div>
                                         <div className="h-64 w-full">
@@ -2200,7 +2317,7 @@ export default function Dashboard() {
                                                         Connect Wallet
                                                     </button>
                                                 </div>
-                                            ) : !hasTrafficVolume ? (
+                                            ) : !hasTrafficCount ? (
                                                 <div className="h-full flex flex-col items-center justify-center text-slate-500 text-center p-4">
                                                     <Activity className="w-8 h-8 mb-2 opacity-30" />
                                                     <p className="text-sm font-medium">No network traffic data available</p>
@@ -2209,11 +2326,11 @@ export default function Dashboard() {
                                             ) : (
                                                 <Bar
                                                     data={{
-                                                        labels: volumeHistory.map(day => day.date.slice(5)),
+                                                        labels: volumeHistory.map(v => v.date),
                                                         datasets: [
                                                             {
                                                                 label: 'Daily Transactions',
-                                                                data: volumeHistory.map(day => day.tx_count),
+                                                                data: volumeHistory.map(v => v.count),
                                                                 backgroundColor: '#8b5cf6',
                                                                 borderRadius: 6,
                                                             }
@@ -2243,33 +2360,34 @@ export default function Dashboard() {
                                         </div>
                                     </div>
 
-                                    {/* Bridge Liquidity Distribution Chart */}
+                                    {/* Bridge Liquidity Distribution Chart (Verified & Settled Only) */}
                                     <div className="bg-slate-800 p-6 rounded-2xl border border-slate-700 shadow-xl">
                                         <div className="flex justify-between items-center mb-6">
                                             <div>
                                                 <h3 className="text-lg font-bold text-white">Bridge Route Liquidity Distribution</h3>
-                                                <p className="text-xs text-slate-400 mt-0.5">Confirmed native QIE by verified bridge route, all time</p>
+                                                <p className="text-xs text-slate-400 mt-0.5">Confirmed native QIE liquidity settled across verified bridge & IBC routes</p>
                                             </div>
-                                            <span className="text-xs text-slate-400 font-mono">liquidity-telemetry</span>
+                                            <span className="text-xs text-slate-400 font-mono">settled-bridge-liquidity</span>
                                         </div>
                                         <div className="h-64 w-full">
                                             {!isAuthed ? (
                                                 <div className="h-full flex items-center justify-center text-slate-400 text-sm">
                                                     Connect wallet to inspect bridge liquidity distribution.
                                                 </div>
-                                            ) : liquidityRoutes.length === 0 ? (
-                                                <div className="h-full flex flex-col items-center justify-center text-slate-500 text-sm">
+                                            ) : !hasSettledRouteLiquidity ? (
+                                                <div className="h-full flex flex-col items-center justify-center text-slate-500 text-sm text-center">
                                                     <BarChart3 className="w-8 h-8 mb-2 opacity-30" />
-                                                    <span>No confirmed QIE on verified bridge routes yet</span>
+                                                    <span>No settled verified bridge liquidity recorded yet</span>
+                                                    <span className="text-xs text-slate-600 mt-1">Ordinary payments, pending transfers, and failed transfers are excluded from bridge liquidity.</span>
                                                 </div>
                                             ) : (
                                                 <Bar
                                                     data={{
-                                                        labels: liquidityRoutes.map(route => route.chain),
+                                                        labels: verifiedBridgeRoutes.slice(0, 8).map(r => r.chain || 'Unknown'),
                                                         datasets: [
                                                             {
-                                                                label: 'Liquidity Volume (QIE)',
-                                                                data: liquidityRoutes.map(route => route.settled_volume),
+                                                                label: 'Settled Bridge Liquidity (QIE)',
+                                                                data: verifiedBridgeRoutes.slice(0, 8).map(r => Number(r.settled_volume || 0)),
                                                                 backgroundColor: '#10b981',
                                                                 borderRadius: 6,
                                                             },
@@ -2333,7 +2451,11 @@ export default function Dashboard() {
                                                                         </span>
                                                                     </div>
                                                                     <div className="text-xs text-slate-500">
-                                                                        {route.transactions ?? 0} txs • {Number(route.volume || 0).toLocaleString()} QIE observed{(route.asset_volumes || []).filter(asset => asset.address || asset.symbol !== 'QIE').map(asset => ` • ${Number(asset.volume).toLocaleString()} ${asset.symbol || 'unknown asset'}`).join('')}
+                                                                        {route.transactions ?? 0} txs •{' '}
+                                                                        {route.is_verified_bridge
+                                                                            ? `${Number(route.settled_volume || 0).toLocaleString()} QIE settled (${Number(route.volume || 0).toLocaleString()} QIE observed)`
+                                                                            : `${Number(route.volume || 0).toLocaleString()} QIE observed`}
+                                                                        {(route.asset_volumes || []).filter(asset => asset.address || asset.symbol !== 'QIE').map(asset => ` • ${Number(asset.volume).toLocaleString()} ${asset.symbol || 'unknown asset'}`).join('')}
                                                                         {route.flagged > 0 ? ` • ${route.flagged} flagged` : ''}
                                                                     </div>
                                                                 </div>

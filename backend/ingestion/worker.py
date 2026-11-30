@@ -8,6 +8,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import threading
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
@@ -247,6 +248,12 @@ def _decode_proto_coin(coin_bytes: bytes) -> Optional[Dict[str, str]]:
 
 def _decode_proto_cosmos_any(type_url: str, value_bytes: bytes) -> Optional[Dict[str, Any]]:
     """Decode supported Cosmos SDK / IBC protobuf Any messages into standard dict shape."""
+    if type_url == "/ethermint.evm.v1.MsgEthereumTx":
+        for field, wire, value in _parse_protobuf_fields(value_bytes):
+            if field == 3 and wire == 2 and re.fullmatch(rb"0x[0-9a-fA-F]{64}", value):
+                return {"@type": type_url, "hash": value.decode("ascii").lower()}
+        return {"@type": type_url}
+
     if type_url.endswith("ibc.applications.transfer.v1.MsgTransfer"):
         msg: Dict[str, Any] = {"@type": type_url}
         for fnum, wtype, val in _parse_protobuf_fields(value_bytes):
@@ -329,9 +336,8 @@ def _try_decode_cosmos_protobuf(raw_bytes: bytes) -> Optional[List[Dict[str, Any
         decoded_msgs: List[Dict[str, Any]] = []
         for body_bytes in body_blobs:
             body_fields = _parse_protobuf_fields(body_bytes)
-            for fnum, wtype, any_bytes in body_fields:
-                if fnum != 1 or wtype != 2:
-                    continue
+            messages = (value for field, wire, value in body_fields if field == 1 and wire == 2)
+            for index, any_bytes in enumerate(messages):
                 type_url = ""
                 val_bytes = b""
                 for afnum, awtype, aval in _parse_protobuf_fields(any_bytes):
@@ -342,6 +348,7 @@ def _try_decode_cosmos_protobuf(raw_bytes: bytes) -> Optional[List[Dict[str, Any
                 if type_url.startswith("/") and val_bytes:
                     parsed_msg = _decode_proto_cosmos_any(type_url, val_bytes)
                     if parsed_msg is not None:
+                        parsed_msg["_message_index"] = index
                         decoded_msgs.append(parsed_msg)
         return decoded_msgs or None
     except (ValueError, UnicodeDecodeError):
@@ -514,13 +521,8 @@ def _extract_cosmos_message(msg: Dict[str, Any], payload: Dict[str, Any]) -> Tup
     return is_ibc, None
 
 
-def _try_decode_raw_entry(raw_entry: Any) -> Optional[Dict[str, Any]]:
-    """
-    Attempt to decode a raw Tendermint / Cosmos / EVM transaction entry into
-    structured fields. Supports JSON-shaped payloads and wire-encoded Cosmos
-    protobuf transactions (IBC MsgTransfer / MsgRecvPacket / Bank MsgSend),
-    prioritizing cross-chain IBC messages over ordinary bank transfers.
-    """
+def _decode_tm_movements(raw_entry: Any) -> List[Dict[str, Any]]:
+    """Expand a JSON or protobuf entry into EVM/IBC movements, or one ordinary transaction."""
     payload: Optional[Dict[str, Any]] = None
     proto_msgs: Optional[List[Dict[str, Any]]] = None
 
@@ -543,7 +545,7 @@ def _try_decode_raw_entry(raw_entry: Any) -> Optional[Dict[str, Any]]:
                 payload = {"msgs": proto_msgs}
 
     if not payload:
-        return None
+        return [{"hash": deterministic_raw_hash(raw_entry)}]
 
     tx_val = payload.get("value") if isinstance(payload.get("value"), dict) else None
     body_val = payload.get("body") if isinstance(payload.get("body"), dict) else None
@@ -564,18 +566,28 @@ def _try_decode_raw_entry(raw_entry: Any) -> Optional[Dict[str, Any]]:
 
     if msgs:
         first_valid: Optional[Dict[str, Any]] = None
-        for msg in msgs:
+        movements = []
+        first_ibc = True
+        for index, msg in enumerate(msgs):
             if not isinstance(msg, dict):
+                continue
+            index = msg.get("_message_index", index)
+            if msg.get("@type") == "/ethermint.evm.v1.MsgEthereumTx":
+                movements.append({"hash": msg.get("hash"), "_evm_message_index": index})
                 continue
             is_ibc, extracted = _extract_cosmos_message(msg, payload)
             if extracted is None:
                 continue
             if is_ibc:
-                return {"tx_hash": tx_hash, **extracted}
-            if first_valid is None:
+                key = tx_hash if first_ibc else f"{tx_hash}#msg{index}"
+                movements.append({"hash": key, "_ibc": True, **extracted})
+                first_ibc = False
+            elif first_valid is None:
                 first_valid = extracted
+        if movements:
+            return movements
         if first_valid is not None:
-            return {"tx_hash": tx_hash, **first_valid}
+            return [{"hash": tx_hash, **first_valid}]
 
     sender = payload.get("sender") or payload.get("from") or payload.get("from_address")
     receiver = payload.get("receiver") or payload.get("to") or payload.get("to_address")
@@ -600,8 +612,8 @@ def _try_decode_raw_entry(raw_entry: Any) -> Optional[Dict[str, Any]]:
     )
 
     if any(x is not None for x in (sender, receiver, value)):
-        return {
-            "tx_hash": tx_hash,
+        return [{
+            "hash": tx_hash,
             "sender": sender,
             "receiver": receiver,
             "value": value,
@@ -609,9 +621,9 @@ def _try_decode_raw_entry(raw_entry: Any) -> Optional[Dict[str, Any]]:
             "asset_address": asset_address,
             "source_chain": source_chain,
             "destination_chain": destination_chain,
-        }
+        }]
 
-    return None
+    return [{"hash": tx_hash}]
 
 
 def _classify_evm_input_route(
@@ -656,7 +668,9 @@ def normalize_transaction(
     preserved foreign denominations, and honest route labels).
     """
     tx = raw_tx if isinstance(raw_tx, dict) else {}
-    raw_entry = tx.get("_raw_entry")
+    if tx.get("_raw_entry") is not None:
+        # Single-record consumers use the primary movement. Ingestion processes the full list.
+        tx = {**tx, **_decode_tm_movements(tx["_raw_entry"])[0]}
     configured_bridges = get_configured_bridge_contracts()
 
     raw_erc20_amount: Optional[int] = None
@@ -665,97 +679,78 @@ def normalize_transaction(
     explicit_bridge_address = tx.get("bridge_address")
     original_to: Optional[str] = None
 
-    if raw_entry is not None:
-        decoded = _try_decode_raw_entry(raw_entry)
-        if decoded is not None:
-            tx_hash = decoded["tx_hash"]
-            sender = decoded["sender"]
-            receiver = decoded["receiver"]
-            value = decoded["value"]
-            source_chain = decoded["source_chain"]
-            destination_chain = decoded["destination_chain"]
-            if explicit_asset_symbol is None and decoded.get("asset_symbol") is not None:
-                explicit_asset_symbol = decoded["asset_symbol"]
-            if explicit_asset_address is None and decoded.get("asset_address") is not None:
-                explicit_asset_address = decoded["asset_address"]
-        else:
-            tx_hash = deterministic_raw_hash(raw_entry)
-            sender = None
-            receiver = None
-            value = None
-            source_chain = None
-            destination_chain = None
-    else:
-        tx_hash = str(
-            tx.get("hash") or tx.get("tx_hash") or tx.get("txHash") or ""
+    tx_hash = str(
+        tx.get("hash") or tx.get("tx_hash") or tx.get("txHash") or ""
+    )
+    if re.fullmatch(r"0[xX][0-9a-fA-F]{64}", tx_hash):
+        tx_hash = tx_hash.lower()
+    sender = tx.get("sender") or tx.get("from") or tx.get("from_address")
+    receiver = tx.get("receiver") or tx.get("to") or tx.get("to_address")
+    original_to = receiver
+    raw_val = tx.get("value") if tx.get("value") is not None else tx.get("amount")
+    value = _coerce_float(raw_val)
+    if explicit_asset_symbol is None:
+        raw_denom = _extract_cosmos_denom(raw_val) or (
+            str(tx.get("denom")).strip() if tx.get("denom") else None
         )
-        sender = tx.get("sender") or tx.get("from") or tx.get("from_address")
-        receiver = tx.get("receiver") or tx.get("to") or tx.get("to_address")
-        original_to = receiver
-        raw_val = tx.get("value") if tx.get("value") is not None else tx.get("amount")
-        value = _coerce_float(raw_val)
-        if explicit_asset_symbol is None:
-            raw_denom = _extract_cosmos_denom(raw_val) or (
-                str(tx.get("denom")).strip() if tx.get("denom") else None
-            )
-            sym_from_denom, addr_from_denom = _resolve_cosmos_asset(raw_denom)
-            if sym_from_denom is not None:
-                explicit_asset_symbol = sym_from_denom
-            if explicit_asset_address is None and addr_from_denom is not None:
-                explicit_asset_address = addr_from_denom
+        sym_from_denom, addr_from_denom = _resolve_cosmos_asset(raw_denom)
+        if sym_from_denom is not None:
+            explicit_asset_symbol = sym_from_denom
+        if explicit_asset_address is None and addr_from_denom is not None:
+            explicit_asset_address = addr_from_denom
 
-        source_chain = tx.get("source_chain") or tx.get("sourceChain")
-        destination_chain = (
-            tx.get("destination_chain")
-            or tx.get("destinationChain")
-            or tx.get("dest_chain")
-        )
+    source_chain = tx.get("source_chain") or tx.get("sourceChain")
+    destination_chain = (
+        tx.get("destination_chain")
+        or tx.get("destinationChain")
+        or tx.get("dest_chain")
+    )
 
-        is_evm_tx = "blockNumber" in tx or "chainId" in tx or "gasPrice" in tx
-        chain_id_int = _parse_evm_chain_id(tx.get("chainId"))
-        input_hex = str(tx.get("input") or "0x")
+    is_evm_tx = "blockNumber" in tx or "chainId" in tx or "gasPrice" in tx
+    chain_id_int = _parse_evm_chain_id(tx.get("chainId"))
+    input_hex = str(tx.get("input") or "0x")
 
-        if (value is None or value == 0.0) and receiver:
-            erc20 = _decode_erc20_calldata(input_hex)
-            if erc20 is not None:
-                token_contract = str(receiver).lower()
-                explicit_asset_address = explicit_asset_address or token_contract
-                if token_contract in configured_bridges:
-                    explicit_bridge_address = explicit_bridge_address or token_contract
-                explicit_asset_symbol = explicit_asset_symbol or "ERC20"
-                if "sender" in erc20:
-                    sender = erc20["sender"]
-                receiver = erc20["receiver"]
+    if (value is None or value == 0.0) and receiver:
+        erc20 = _decode_erc20_calldata(input_hex)
+        if erc20 is not None:
+            token_contract = str(receiver).lower()
+            explicit_asset_address = explicit_asset_address or token_contract
+            if token_contract in configured_bridges:
+                explicit_bridge_address = explicit_bridge_address or token_contract
+            explicit_asset_symbol = explicit_asset_symbol or "ERC20"
+            if "sender" in erc20:
+                sender = erc20["sender"]
+            receiver = erc20["receiver"]
 
-                raw_erc20_amount = erc20["raw_amount"]
-                explicit_decimals = tx.get("decimals", tx.get("token_decimals"))
-                if explicit_decimals is not None:
-                    try:
-                        dec_int = int(explicit_decimals)
-                        if 0 <= dec_int <= 255:
-                            value = round(raw_erc20_amount / (10 ** dec_int), 6)
-                            raw_erc20_amount = None
-                    except (ValueError, TypeError):
-                        value = None
-                else:
+            raw_erc20_amount = erc20["raw_amount"]
+            explicit_decimals = tx.get("decimals", tx.get("token_decimals"))
+            if explicit_decimals is not None:
+                try:
+                    dec_int = int(explicit_decimals)
+                    if 0 <= dec_int <= 255:
+                        value = round(raw_erc20_amount / (10 ** dec_int), 6)
+                        raw_erc20_amount = None
+                except (ValueError, TypeError):
                     value = None
-
-        if (sender or receiver) and source_chain is None and is_evm_tx:
-            if (
-                chain_id_int is not None
-                and chain_id_int in _EVM_CHAIN_NAMES
-                and chain_id_int not in (1990, 1983)
-            ):
-                source_chain = _EVM_CHAIN_NAMES[chain_id_int]
             else:
-                source_chain = _classify_evm_input_route(
-                    input_hex,
-                    value,
-                    receiver=original_to or receiver,
-                    bridge_contracts=configured_bridges,
-                )
-        if (sender or receiver) and destination_chain is None and is_evm_tx:
-            destination_chain = "QIE"
+                value = None
+
+    if (sender or receiver) and source_chain is None and is_evm_tx:
+        if (
+            chain_id_int is not None
+            and chain_id_int in _EVM_CHAIN_NAMES
+            and chain_id_int not in (1990, 1983)
+        ):
+            source_chain = _EVM_CHAIN_NAMES[chain_id_int]
+        else:
+            source_chain = _classify_evm_input_route(
+                input_hex,
+                value,
+                receiver=original_to or receiver,
+                bridge_contracts=configured_bridges,
+            )
+    if (sender or receiver) and destination_chain is None and is_evm_tx:
+        destination_chain = "QIE"
 
     raw_ts = (
         tx.get("timestamp")
@@ -766,6 +761,8 @@ def normalize_transaction(
 
     if tx.get("status") in ("pending", "confirmed", "failed"):
         status = tx["status"]
+    elif tx.get("_ibc") or "_evm_message_index" in tx:
+        status = "pending"  # Inclusion alone cannot settle a decoded movement.
     elif tx.get("_source") == "block" or tx.get("height") is not None or tx.get("blockNumber") is not None:
         status = "confirmed"
     elif tx.get("_source") == "mempool":
@@ -1036,16 +1033,64 @@ class IngestionWorker:
                     logger.error("on_new_transaction callback raised during recovery: %s", exc)
         return len(recovered_events)
 
+    def _reconcile_via_tendermint_tx_search(
+        self, tx_hash: str
+    ) -> Tuple[Optional[str], Optional[int]]:
+        """Look up settled Ethermint tx status via Tendermint tx_search when EVM RPC is unavailable."""
+        if not self._is_tendermint_endpoint() or not hasattr(self.node_manager, "rpc_call"):
+            return None, None
+        try:
+            reply = self.node_manager.rpc_call(
+                "tx_search",
+                params={
+                    "query": f"\"ethereum_tx.ethereumTxHash='{tx_hash}'\"",
+                    "per_page": "1",
+                },
+                timeout=3,
+            )
+        except Exception:  # noqa: BLE001
+            return None, None
+        if not isinstance(reply, dict):
+            return None, None
+        txs = reply.get("txs") or []
+        if not isinstance(txs, list) or not txs:
+            return None, None
+        entry = txs[0] if isinstance(txs[0], dict) else None
+        if entry is None:
+            return None, None
+        tx_result = entry.get("tx_result") if isinstance(entry.get("tx_result"), dict) else {}
+        final_status = self._tm_execution_status(
+            {"hash": tx_hash, "_evm_message_index": 0},
+            tx_result,
+            single=True,
+        )
+        if final_status not in ("confirmed", "failed"):
+            return None, None
+        raw_height = entry.get("height")
+        height = None
+        if isinstance(raw_height, int):
+            height = raw_height
+        elif isinstance(raw_height, str) and raw_height.isdecimal():
+            height = int(raw_height)
+        return final_status, height
+
     def reconcile_pending_evm_receipts(self, limit: int = 25) -> List[Dict[str, Any]]:
         """
         Re-check persisted PENDING EVM transactions via eth_getTransactionReceipt
-        so transactions whose receipts arrived after checkpoint advancement still
-        settle cleanly to `confirmed` or `failed`.
+        (with Tendermint tx_search fallback) so transactions settle cleanly to
+        `confirmed` or `failed`.
         """
+        has_evm_receipts = (
+            self.evm_rpc_enabled
+            and hasattr(self.node_manager, "get_evm_transaction_receipt")
+        )
+        has_tm_search = (
+            self._is_tendermint_endpoint()
+            and hasattr(self.node_manager, "rpc_call")
+        )
         if (
-            not self.evm_rpc_enabled
-            or not hasattr(self.db_manager, "get_session")
-            or not hasattr(self.node_manager, "get_evm_transaction_receipt")
+            not hasattr(self.db_manager, "get_session")
+            or (not has_evm_receipts and not has_tm_search)
         ):
             return []
 
@@ -1082,31 +1127,39 @@ class IngestionWorker:
 
         reconciled: List[Dict[str, Any]] = []
         for snap in pending_snapshots:
-            try:
-                receipt = self.node_manager.get_evm_transaction_receipt(
-                    snap["hash"], timeout=2
-                )
-            except Exception:  # noqa: BLE001
-                continue
-            if not isinstance(receipt, dict):
-                continue
-            receipt_status = receipt.get("status")
-            if receipt_status in (0, "0x0", "0x00", False):
-                final_status = "failed"
-            elif receipt_status in (1, "0x1", "0x01", True):
-                final_status = "confirmed"
-            else:
-                continue
+            final_status: Optional[str] = None
+            height: Optional[int] = None
 
-            raw_block = receipt.get("blockNumber")
-            height = None
-            if isinstance(raw_block, str) and raw_block.startswith(("0x", "0X")):
+            if has_evm_receipts:
                 try:
-                    height = int(raw_block, 16)
-                except ValueError:
-                    height = None
-            elif isinstance(raw_block, int):
-                height = raw_block
+                    receipt = self.node_manager.get_evm_transaction_receipt(
+                        snap["hash"], timeout=2
+                    )
+                except Exception:  # noqa: BLE001
+                    receipt = None
+                if isinstance(receipt, dict):
+                    receipt_status = receipt.get("status")
+                    if receipt_status in (0, "0x0", "0x00", False):
+                        final_status = "failed"
+                    elif receipt_status in (1, "0x1", "0x01", True):
+                        final_status = "confirmed"
+
+                    raw_block = receipt.get("blockNumber")
+                    if isinstance(raw_block, str) and raw_block.startswith(("0x", "0X")):
+                        try:
+                            height = int(raw_block, 16)
+                        except ValueError:
+                            height = None
+                    elif isinstance(raw_block, int):
+                        height = raw_block
+
+            if final_status is None and has_tm_search:
+                final_status, height = self._reconcile_via_tendermint_tx_search(
+                    snap["hash"]
+                )
+
+            if final_status not in ("confirmed", "failed"):
+                continue
 
             updated = self._handle_raw({
                 **snap,
@@ -1174,6 +1227,8 @@ class IngestionWorker:
                     new_normalized.append(normalized)
 
             # 5) Reconcile any previously delayed EVM receipts still marked pending.
+            new_normalized.extend(self.reconcile_pending_evm_receipts(limit=25))
+        elif use_tendermint:
             new_normalized.extend(self.reconcile_pending_evm_receipts(limit=25))
 
         return new_normalized
@@ -1251,8 +1306,17 @@ class IngestionWorker:
     def process_raw_transaction(
         self, raw_tx: Dict[str, Any]
     ) -> Optional[Dict[str, Any]]:
-        """Process one externally supplied transaction through the worker path."""
-        return self._handle_raw({**raw_tx, "_source": raw_tx.get("_source", "mempool")})
+        """Persist every movement; keep the single-event return contract for callers."""
+        raw = {**raw_tx, "_source": raw_tx.get("_source", "mempool")}
+        entry = raw.pop("_raw_entry", None)
+        if entry is None:
+            return self._handle_raw(raw)
+        first_event = None
+        for movement in _decode_tm_movements(entry):
+            event = self._handle_raw({**raw, **movement})
+            if first_event is None:
+                first_event = event
+        return first_event
 
     @staticmethod
     def _decode_abi_string(raw_hex: Any) -> Optional[str]:
@@ -1327,6 +1391,15 @@ class IngestionWorker:
                 else "mempool"
             )
 
+        if "_evm_message_index" in raw_tx:
+            canonical_hash = raw_tx.get("hash")
+            if not canonical_hash:
+                return None  # Wait for the indexed execution event to supply its EVM identity.
+            if self.evm_rpc_enabled and hasattr(self.node_manager, "get_evm_transaction"):
+                response = self.node_manager.get_evm_transaction(canonical_hash, timeout=2)
+                details = (response or {}).get("data") or {}
+                if str(details.get("hash", "")).lower() == canonical_hash.lower():
+                    raw_tx = {**details, **raw_tx}
         normalized = normalize_transaction(raw_tx, bridge_id=self.bridge_id)
         raw_erc20_amount = normalized.pop("_raw_erc20_amount", None)
         if (
@@ -1359,10 +1432,12 @@ class IngestionWorker:
                 )
                 if existing.status.value == normalized["status"] and not enriches_asset:
                     return None
-                if existing.asset_address and not normalized.get("asset_address"):
+                if (existing.asset_address and not normalized.get("asset_address")) or (
+                    "_evm_message_index" in raw_tx and normalized["sender"] is None
+                ):
                     for key in ("value", "asset_symbol", "asset_address", "sender", "receiver", "source_chain", "destination_chain"):
                         normalized[key] = getattr(existing, key)
-                if normalized["status"] == "pending":
+                if normalized["status"] == "pending" and existing.status != TransactionStatus.PENDING:
                     return None  # Never regress a settled transaction to pending.
         normalized["is_update"] = existing is not None
 
@@ -1466,10 +1541,39 @@ class IngestionWorker:
             return []
         txs = result.get("txs") or []
         self.feed_health["tendermint_mempool"] = "available" if txs else "empty"
-        out: List[Dict[str, Any]] = []
-        for entry in txs:
-            out.append({"_source": "mempool", "_raw_entry": entry})
-        return out
+        return [
+            {**movement, "_source": "mempool", "status": "pending"}
+            for entry in txs for movement in _decode_tm_movements(entry)
+        ]
+
+    @staticmethod
+    def _tm_execution_status(movement: Dict[str, Any], result: Dict[str, Any], single: bool) -> str:
+        """Use the ABCI outcome for IBC and the matching execution event for Ethermint."""
+        code = result.get("code")
+        if not str(code).isdecimal():
+            return "pending"
+        if "_evm_message_index" not in movement:
+            return "failed" if int(code) else "confirmed"
+
+        status = "failed" if int(code) else "pending"
+        for event in result.get("events") or []:
+            if event.get("type") != "ethereum_tx":
+                continue
+            attrs = {a["key"]: a.get("value") for a in event.get("attributes", []) if "key" in a}
+            event_hash = str(attrs.get("ethereumTxHash", "")).lower()
+            if not re.fullmatch(r"0x[0-9a-f]{64}", event_hash):
+                continue
+            if movement["hash"]:
+                if movement["hash"].lower() != event_hash:
+                    continue
+            elif not single and str(attrs.get("msg_index")) != str(movement["_evm_message_index"]):
+                continue
+            movement["hash"] = event_hash
+            if int(code) or attrs.get("ethereumTxFailed") not in (None, "", "false", "0"):
+                return "failed"
+            if "txGasUsed" in attrs:
+                status = "confirmed"
+        return status
 
     def _fetch_latest_block_txs(self) -> Iterable[Dict[str, Any]]:
         """Fetch transactions from the latest Tendermint block(s), checkpointing each block."""
@@ -1489,23 +1593,65 @@ class IngestionWorker:
             if self._last_tm_block_height is not None
             else current_height
         )
-        for height in range(start_height, min(current_height, start_height + 99) + 1):
+        end_height = min(current_height, start_height + 99)
+        prefetched_blocks: Dict[int, Optional[Dict[str, Any]]] = {}
+        if end_height - start_height >= 2 and hasattr(self.node_manager, "rpc_call"):
+            heights_to_fetch = [
+                h for h in range(start_height, end_height + 1) if h != current_height
+            ]
+            if heights_to_fetch:
+                def _fetch_tm_block(target_height: int) -> Tuple[int, Optional[Dict[str, Any]]]:
+                    try:
+                        reply = (
+                            self.node_manager.rpc_call(
+                                "block", params={"height": str(target_height)}, timeout=3
+                            )
+                            or {}
+                        )
+                        return target_height, reply.get("block")
+                    except Exception:  # noqa: BLE001
+                        return target_height, None
+
+                with ThreadPoolExecutor(max_workers=min(8, len(heights_to_fetch))) as pool:
+                    prefetched_blocks = dict(pool.map(_fetch_tm_block, heights_to_fetch))
+
+        for height in range(start_height, end_height + 1):
             candidate = block
             if height != current_height:
-                candidate = (
-                    self.node_manager.rpc_call("block", params={"height": str(height)}, timeout=3)
-                    or {}
-                ).get("block")
+                if height in prefetched_blocks:
+                    candidate = prefetched_blocks[height]
+                else:
+                    candidate = (
+                        self.node_manager.rpc_call("block", params={"height": str(height)}, timeout=3)
+                        or {}
+                    ).get("block")
             if not candidate or int(candidate.get("header", {}).get("height") or 0) != height:
                 return
             header = candidate.get("header") or {}
-            for entry in (candidate.get("data") or {}).get("txs") or []:
-                yield {
-                    "_source": "block",
-                    "_raw_entry": entry,
-                    "height": height,
-                    "timestamp": header.get("time"),
-                }
+            entries = [_decode_tm_movements(entry) for entry in (candidate.get("data") or {}).get("txs") or []]
+            needs_results = any(m.get("_ibc") or "_evm_message_index" in m for group in entries for m in group)
+            results = []
+            if needs_results:
+                if self._last_tm_block_height is None:
+                    # A restart must retry this first block even if the head has advanced.
+                    self._last_tm_block_height = height - 1
+                    self._save_checkpoint()
+                reply = self.node_manager.rpc_call("block_results", params={"height": str(height)}, timeout=3) or {}
+                outcomes = reply.get("txs_results")
+                if str(reply.get("height")) == str(height) and isinstance(outcomes, list) and len(outcomes) == len(entries):
+                    results = outcomes
+            retry = False
+            for index, movements in enumerate(entries):
+                for movement in movements:
+                    if movement.get("_ibc") or "_evm_message_index" in movement:
+                        result = (results[index] if results else None) or {}
+                        status = self._tm_execution_status(movement, result, len(movements) == 1)
+                        movement["status"] = status
+                        if not movement["hash"] or (status == "pending" and (movement.get("_ibc") or not results)):
+                            retry = True
+                    yield {**movement, "_source": "block", "height": height, "timestamp": header.get("time")}
+            if retry:
+                return
             self._last_tm_block_height = height
             self._save_checkpoint()
 
