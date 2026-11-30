@@ -765,3 +765,145 @@ def test_self_hosted_setup_verifies_local_loopback_not_public_gateway(tmp_path):
         assert mgr.run_full_setup(target="remote", wait_for_sync=True) is True
         remote_kwargs = mock_nm.call_args.kwargs
         assert remote_kwargs["rpc_url"] == "https://rpc.cosmos.directory/qie"
+
+
+def test_positive_decision_inliers_stay_low_risk_even_during_traffic_burst(tmp_path):
+    from ml.anomaly_model import AnomalyModel
+
+    model = AnomalyModel(model_dir=str(BACKEND_DIR / "ml" / "models"))
+    assert model.is_loaded()
+
+    assert model._convert_to_risk_score(0.25) == 0
+    assert model._convert_to_risk_score(0.08) < 40
+    assert model._convert_to_risk_score(0.0) < 40
+    assert 40 <= model._convert_to_risk_score(-0.02) < 60
+    assert model._convert_to_risk_score(-0.25) >= 80
+
+    # Replace detector output with a borderline positive inlier under burst sensitivity (1.15)
+    model.detector = SimpleNamespace(
+        model=None,
+        model_version="inlier-test",
+        is_loaded=lambda: True,
+        get_metadata=lambda: {"normalization_percentile": 95.0},
+        predict_raw=lambda _features, context=None: {
+            "prediction": 1,
+            "decision_score": 0.003,
+        },
+    )
+    model._compute_traffic_sensitivity = lambda _ratio: 1.15
+
+    res = model.score(
+        SimpleNamespace(
+            tx_hash="0xinlier_burst",
+            sender=None,
+            receiver=None,
+            value=None,
+            timestamp=datetime(2026, 11, 30, 4, 10, 0),
+            asset_symbol="QIE",
+            asset_address=None,
+        )
+    )
+    assert res["risk_score"] < 40
+    assert res["severity"] == "low"
+    assert res["prediction"] == "normal"
+    assert "Multivariate Isolation Forest outlier" not in res["reason"]
+
+    # _generate_reason must never label a positive-decision inlier as an IF outlier
+    inlier_reason = model._generate_reason(
+        features=np.array([0.0, 0.0, 0.0, 1.0, 0.0, 1.0]),
+        risk_score=45,
+        prediction=1,
+        value_available=False,
+        decision_score=0.05,
+    )
+    assert "Multivariate Isolation Forest outlier" not in inlier_reason
+
+
+def test_history_recent_sort_and_tendermint_tx_search_reconciliation(tmp_path, monkeypatch):
+    import app as app_module
+    from auth.jwt_auth import create_token
+    from database.db import DatabaseConfig, DatabaseManager
+    from database.models import Transaction, TransactionStatus
+    from ingestion.worker import IngestionWorker
+    from test_alert_thresholds import FixedScoreModel
+
+    db = DatabaseManager(DatabaseConfig(f"sqlite:///{tmp_path / 'recent_sort.db'}"))
+    db.init_db()
+    monkeypatch.setattr(app_module, "db_manager", db)
+    monkeypatch.setattr(app_module, "ingestion_worker", None)
+
+    # Older pending mempool tx has a newer block timestamp than a newly ingested catchup tx
+    with db.get_session() as session:
+        session.add_all([
+            Transaction(
+                tx_hash="0x" + "11" * 32,
+                status=TransactionStatus.PENDING,
+                anomaly_score=30.0,
+                timestamp=datetime(2026, 11, 30, 10, 0, 0),
+                created_at=datetime(2026, 11, 30, 10, 0, 0),
+                updated_at=datetime(2026, 11, 30, 10, 0, 0),
+            ),
+            Transaction(
+                tx_hash="0x" + "22" * 32,
+                status=TransactionStatus.CONFIRMED,
+                anomaly_score=20.0,
+                timestamp=datetime(2026, 11, 30, 4, 0, 0),
+                created_at=datetime(2026, 11, 30, 11, 0, 0),
+                updated_at=datetime(2026, 11, 30, 11, 0, 0),
+            ),
+        ])
+
+    client = app_module.app.test_client()
+    headers = {"Authorization": "Bearer " + create_token("0x" + "a" * 40)}
+
+    assert client.get("/api/v1/bridge/history?sort=invalid", headers=headers).status_code == 400
+
+    ts_sorted = client.get("/api/v1/bridge/history?sort=timestamp", headers=headers).get_json()["data"]["transactions"]
+    assert ts_sorted[0]["tx_hash"] == "0x" + "11" * 32
+
+    recent_sorted = client.get("/api/v1/bridge/history?sort=recent", headers=headers).get_json()["data"]["transactions"]
+    assert recent_sorted[0]["tx_hash"] == "0x" + "22" * 32
+
+    # Tendermint tx_search fallback settles PENDING 0x tx when EVM receipt RPC is unavailable
+    pending_hash = "0x" + "11" * 32
+    def fake_rpc(method, params=None, timeout=3):
+        if method == "tx_search":
+            return {
+                "txs": [{
+                    "height": "12280500",
+                    "tx_result": {
+                        "code": 0,
+                        "events": [{
+                            "type": "ethereum_tx",
+                            "attributes": [
+                                {"key": "ethereumTxHash", "value": pending_hash},
+                                {"key": "txGasUsed", "value": "21000"},
+                            ],
+                        }],
+                    },
+                }]
+            }
+        if method == "block":
+            h = (params or {}).get("height") or "104"
+            return {"block": {"header": {"height": str(h), "time": "2026-11-30T11:05:00Z"}, "data": {"txs": []}}}
+        return {}
+
+    node = SimpleNamespace(
+        uses_tendermint_rpc=lambda: True,
+        rpc_call=fake_rpc,
+        get_evm_transaction_receipt=lambda *args, **kwargs: None,
+    )
+    worker = IngestionWorker(node_manager=node, db_manager=db, anomaly_model=FixedScoreModel())
+    worker.evm_rpc_enabled = False
+    settled = worker.reconcile_pending_evm_receipts(limit=10)
+    assert len(settled) == 1
+    assert settled[0]["status"] == "confirmed"
+
+    with db.get_session() as session:
+        refreshed = session.query(Transaction).filter_by(tx_hash=pending_hash).one()
+        assert refreshed.status == TransactionStatus.CONFIRMED
+
+    # Parallel multi-block Tendermint catchup advances checkpoint strictly in order
+    worker._last_tm_block_height = 100
+    assert list(worker._fetch_latest_block_txs()) == []
+    assert worker._last_tm_block_height == 104

@@ -868,11 +868,12 @@ volumes:
             data = response.json()
             sync_info = data.get('result', {}).get('sync_info', {})
             if sync_info:
+                catching_up = sync_info.get('catching_up')
                 return {
-                    'catching_up': sync_info.get('catching_up', False),
+                    'catching_up': catching_up,
                     'latest_block_height': sync_info.get('latest_block_height', '0'),
                     'latest_block_time': sync_info.get('latest_block_time', ''),
-                    'synced': not sync_info.get('catching_up', True),
+                    'synced': not catching_up if isinstance(catching_up, bool) else None,
                 }
         except Exception as exc:
             logger.debug(f"Tendermint /status check failed, falling back to QIENodeManager: {exc}")
@@ -881,10 +882,10 @@ volumes:
             health = self._build_node_manager().check_node_health()
             sync_info = health.get('sync_info', {})
             return {
-                'catching_up': bool(sync_info.get('catching_up', not health.get('healthy', False))),
+                'catching_up': sync_info.get('catching_up'),
                 'latest_block_height': str(sync_info.get('latest_block_height', health.get('height', 0))),
                 'latest_block_time': sync_info.get('latest_block_time', ''),
-                'synced': bool(health.get('healthy', False)),
+                'synced': health['healthy'] if sync_info.get('catching_up') is not None else None,
                 'message': health.get('message', ''),
             }
         except Exception as e:
@@ -1008,7 +1009,7 @@ volumes:
 
         health = node_mgr.check_node_health()
         return {
-            'synced': bool(health.get('healthy', False)),
+            'synced': health['healthy'] if health.get('sync_info', {}).get('catching_up') is not None else None,
             'height': health.get('height', 0),
             'message': health.get('message', ''),
             'sync_info': health.get('sync_info', {}),
@@ -1149,7 +1150,7 @@ volumes:
                 "target": "remote",
                 "mode": "remote_verification",
                 "deployed_local_node": False,
-                "synced": bool(sync_info.get("synced")),
+                "synced": sync_info.get("synced"),
                 "height": sync_info.get("height", 0),
                 "rpc_url": self.config.rpc_endpoint,
             }
@@ -1180,7 +1181,7 @@ volumes:
                         max_attempts=max_sync_attempts,
                         interval=sync_interval,
                     )
-                    self.last_setup_report["synced"] = bool(sync_info.get("synced"))
+                    self.last_setup_report["synced"] = sync_info.get("synced")
                     self.last_setup_report["height"] = sync_info.get("height", 0)
                     return bool(sync_info.get('synced'))
             return True
@@ -1206,7 +1207,7 @@ volumes:
                     max_attempts=max_sync_attempts,
                     interval=sync_interval,
                 )
-                self.last_setup_report["synced"] = bool(sync_info.get("synced"))
+                self.last_setup_report["synced"] = sync_info.get("synced")
                 self.last_setup_report["height"] = sync_info.get("height", 0)
                 return bool(sync_info.get('synced'))
             return True
@@ -1263,7 +1264,7 @@ volumes:
                     max_attempts=max_sync_attempts,
                     interval=sync_interval,
                 )
-                self.last_setup_report["synced"] = bool(sync_info.get("synced"))
+                self.last_setup_report["synced"] = sync_info.get("synced")
                 self.last_setup_report["height"] = sync_info.get("height", 0)
                 if not sync_info.get('synced'):
                     logger.warning(f"⚠️  Node started but not yet synced: {sync_info.get('message')}")

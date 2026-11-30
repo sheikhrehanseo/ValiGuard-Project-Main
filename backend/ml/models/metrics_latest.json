@@ -1,16 +1,16 @@
 {
-  "accuracy": 0.9481,
-  "precision": 0.5509,
-  "recall": 0.92,
-  "f1_score": 0.6891,
+  "accuracy": 0.9496,
+  "precision": 0.053,
+  "recall": 0.84,
+  "f1_score": 0.0998,
   "false_positive_rate": 0.05,
-  "false_negative_rate": 0.08,
-  "true_positives": 92,
-  "true_negatives": 1425,
-  "false_positives": 75,
-  "false_negatives": 8,
-  "total_normal": 1500,
+  "false_negative_rate": 0.16,
+  "true_positives": 84,
+  "true_negatives": 28500,
+  "false_positives": 1500,
+  "false_negatives": 16,
+  "total_normal": 30000,
   "total_anomalies": 100,
-  "model_version": "20261108_234030",
-  "trained_at": "2026-11-08T18:40:30.242737"
+  "model_version": "20261130_235031",
+  "trained_at": "2026-11-30T18:50:31.972209"
 }

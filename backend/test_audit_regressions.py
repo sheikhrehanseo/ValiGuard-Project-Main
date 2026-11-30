@@ -257,3 +257,115 @@ def test_assets_use_separate_ml_histories(tmp_path):
                                     asset_symbol=symbol, asset_address=address))
     assert list(model._asset_extractors["native:QIE"]._value_history) == [2]
     assert list(model._asset_extractors["0xasset"]._value_history) == [1000000]
+
+
+# QIE mainnet 12,265,646. Retain the original wire bytes for an offline dual-feed replay.
+_MAINNET_WRAPPER = (
+    "CuQFCrAFCh8vZXRoZXJtaW50LmV2bS52MS5Nc2dFdGhlcmV1bVR4EowFCsUECh4vZXRoZXJtaW50LmV2bS52MS5EeW5hbW"
+    "ljRmVlVHgSogQKBDE5OTAQsnEaCjE1MDAwMDAwMDAiCjM1MDAwMDAwMDAowIQ9MioweDFENjlkNzVBRDdiNzdiOTFDMzc2"
+    "MEY4NGZhQzUyRTY1MTcxMGY2MmU6ATBChAO8lts/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAACBmn23pHFfRn8IhPme7tTabv1fjAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAANxaWUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIaXhkaXgzNzMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA3FpZQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAUgEBWiD5wjjj"
+    "Rl+2Udfj9MI5jnzJl/uJq0CMV/Io7TKPTLimGmIgLJITMb7wXSjlwQyfJR9QFy9V5Z3qz16Xng4OIMvqFaAaQjB4Y2Q0NT"
+    "AzMmJiNzVhMjZlYmU1NzIxYWFlMzU3NTAxZmY5ZDE2MjA0YTNhMTc1YjM3ZDFiYjJhZDVhNGVhZjdjNfo/LgosL2V0aGVy"
+    "bWludC5ldm0udjEuRXh0ZW5zaW9uT3B0aW9uc0V0aGVyZXVtVHgSIBIeChgKBGFxaWUSEDM1MDAwMDAwMDAwMDAwMDAQwI"
+    "Q9"
+)
+_MAINNET_EVM_HASH = "0xcd45032bb75a26ebe5721aae357501ff9d16204a3a175b37d1bb2ad5a4eaf7c5"
+
+
+@pytest.mark.parametrize("wrapper_first", [True, False])
+def test_mainnet_ethermint_pending_and_settled_share_one_identity(context, wrapper_first):
+    from database.models import Alert, AnomalyDetection
+    from ingestion.worker import deterministic_raw_hash
+
+    app, db, _ = context
+    assert deterministic_raw_hash(_MAINNET_WRAPPER) == "40c4c340d95100099aaa363f5ee25cb7f67bd407b6a5367e48c822385cab9572"
+    model = FixedScoreModel()
+    model.score_value = 85
+    worker = IngestionWorker(node_manager=SimpleNamespace(), db_manager=db, anomaly_model=model)
+    wrapped = {"_source": "mempool", "_raw_entry": _MAINNET_WRAPPER,
+               "hash": deterministic_raw_hash(_MAINNET_WRAPPER)}
+    timestamp = "2026-11-29T20:46:34Z"
+    evm = {"hash": _MAINNET_EVM_HASH, "from": "from-address", "to": "to-address",
+           "value": "0x0", "chainId": "0x7c6", "timestamp": timestamp, "status": "pending"}
+    for raw in ((wrapped, evm) if wrapper_first else (evm, wrapped)):
+        worker.process_raw_transaction(raw)
+    with db.get_session() as session:
+        tx = session.query(Transaction).one()
+        assert (tx.tx_hash, tx.sender, tx.status) == (_MAINNET_EVM_HASH, "from-address", TransactionStatus.PENDING)
+        alert_id = session.query(Alert).one().id
+
+    block = {"block": {"header": {"height": "12265646", "time": timestamp}, "data": {"txs": [_MAINNET_WRAPPER]}}}
+    result = {"code": 0, "events": [{"type": "ethereum_tx", "attributes": [
+        {"key": "ethereumTxHash", "value": _MAINNET_EVM_HASH}, {"key": "txGasUsed", "value": "500000"},
+    ]}]}
+    worker.node_manager.rpc_call = lambda method, **kw: (block if method == "block" else
+        {"height": "12265646", "txs_results": [result]})
+    for raw in worker._fetch_latest_block_txs():
+        worker.process_raw_transaction(raw)
+    worker.process_raw_transaction({**evm, "status": "confirmed"})
+    with db.get_session() as session:
+        tx = session.query(Transaction).one()
+        assert (tx.status, tx.sender, tx.value) == (TransactionStatus.CONFIRMED, "from-address", 0)
+        assert session.query(Alert).one().id == alert_id
+        assert session.query(AnomalyDetection).count() == 1
+        assert app._traffic_history(session, datetime(2026, 11, 29))[-1]["tx_count"] == 1
+
+
+def test_ibc_batch_uses_indexed_results_and_retries_after_restart(context, tmp_path):
+    import base64
+    from test_proposal_hardening import _pb_ld
+    from ingestion.worker import deterministic_raw_hash
+
+    app, db, _ = context
+
+    def message(amount, channel):
+        coin = _pb_ld(1, b"uqie") + _pb_ld(2, str(amount * 10**6).encode())
+        transfer = (_pb_ld(2, channel.encode()) + _pb_ld(3, coin) +
+                    _pb_ld(4, b"qie1sender") + _pb_ld(5, b"cosmos1receiver"))
+        return _pb_ld(1, _pb_ld(1, b"/ibc.applications.transfer.v1.MsgTransfer") + _pb_ld(2, transfer))
+
+    def encode(*messages):
+        return base64.b64encode(_pb_ld(1, b"".join(messages))).decode("ascii")
+
+    ignored = _pb_ld(1, _pb_ld(1, b"/other.Msg") + _pb_ld(2, b"unknown"))
+    batch = encode(message(2, "channel-1"), ignored, message(9, "channel-2"))
+    failed = encode(message(5, "channel-3"))
+    block = {"header": {"height": "75", "time": "2026-11-01T02:00:00Z"}, "data": {"txs": [failed, batch]}}
+    head = block
+    results = {}
+    def rpc(method, params=None, **kwargs):
+        if method == "block_results":
+            assert params == {"height": "75"}
+            return results
+        return {"block": block if params else head}
+    node = SimpleNamespace(rpc_call=Mock(side_effect=rpc))
+    config = dict(node_manager=node, db_manager=db, anomaly_model=FixedScoreModel(),
+                  checkpoint_path=str(tmp_path / "ibc-checkpoint.json"))
+    worker = IngestionWorker(**config)
+    worker.process_raw_transaction({"_raw_entry": batch, "_source": "mempool"})
+    for raw in worker._fetch_latest_block_txs():
+        worker.process_raw_transaction(raw)
+    with db.get_session() as session:
+        assert session.query(Transaction).filter_by(status=TransactionStatus.PENDING).count() == 3
+        assert app._traffic_history(session, datetime(2026, 11, 1))[-1]["bridge_volume"] == 0
+
+    results = {"height": "75", "txs_results": [{"code": 5}, {"code": 0}]}
+    head = {"header": {"height": "76"}, "data": {"txs": []}}
+    worker = IngestionWorker(**config)
+    for raw in worker._fetch_latest_block_txs():
+        worker.process_raw_transaction(raw)
+    assert worker._last_tm_block_height == 76
+    assert len([c for c in node.rpc_call.call_args_list if c.args[0] == "block_results"]) == 2
+    with db.get_session() as session:
+        rows = {t.tx_hash: t for t in session.query(Transaction)}
+        assert rows[deterministic_raw_hash(failed)].status == TransactionStatus.FAILED
+        assert rows[deterministic_raw_hash(batch) + "#msg2"].destination_chain == "IBC (channel-2)"
+        day = app._traffic_history(session, datetime(2026, 11, 1))[-1]
+        assert (day["tx_count"], day["total_volume"], day["bridge_volume"]) == (2, 16, 11)
+        routes = {r["chain"]: r["settled_volume"] for r in app._compute_bridge_analytics(session)["bridge_routes"]}
+        assert routes == {"IBC (channel-1)": 2, "IBC (channel-2)": 9, "IBC (channel-3)": 0}

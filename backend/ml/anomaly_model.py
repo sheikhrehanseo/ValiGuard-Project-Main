@@ -246,6 +246,9 @@ class AnomalyModel:
                 else self._convert_to_risk_score(decision_score)
             )
             risk_score = max(0, min(100, int(round(base_risk * traffic_sensitivity))))
+            if raw_risk_override is None and prediction == 1:
+                # Traffic-rate scaling must not push an unflagged ML inlier into Medium (>= 40).
+                risk_score = min(risk_score, 39)
 
             # Keep explicit value outlier and sender burst signals monotonic
             # with the ML detector output, gated against tiny cold-start baselines.
@@ -342,10 +345,17 @@ class AnomalyModel:
             return res
 
     def _convert_to_risk_score(self, decision_score: float) -> int:
-        """Convert Isolation Forest decision score to 0-100 risk score."""
-        normalized = (0.5 - decision_score) / 1.0
-        risk = int(normalized * 100)
-        return max(0, min(100, risk))
+        """Convert Isolation Forest decision score (0.0 boundary) to 0-100 risk score."""
+        if decision_score >= 0.0:
+            # Inliers (prediction == 1) remain in the Low tier [0, 35].
+            inlier_ratio = min(1.0, decision_score / 0.25)
+            risk = int(round(35.0 * (1.0 - inlier_ratio)))
+            return max(0, min(35, risk))
+
+        # Outliers (prediction == -1) map onto Medium..Critical [40, 100].
+        outlier_ratio = min(1.0, abs(decision_score) / 0.35)
+        risk = int(round(40.0 + 60.0 * outlier_ratio))
+        return max(40, min(100, risk))
 
     def _calculate_confidence(self, decision_score: float) -> int:
         """Calculate confidence (50-100) based on decision score magnitude."""
@@ -418,13 +428,17 @@ class AnomalyModel:
             reasons.append("moderately elevated activity")
 
         if not reasons:
-            if decision_score is not None:
+            if decision_score is not None and (prediction == -1 or decision_score < 0):
                 tier = severity_from_score(risk_score)
                 threshold = int(SEVERITY_THRESHOLDS.get(tier, 40.0))
                 return (
                     f"Multivariate Isolation Forest outlier "
                     f"(decision={decision_score:.3f}, score={risk_score} >= {threshold})"
                 )
+            if risk_score >= 40:
+                tier = severity_from_score(risk_score)
+                threshold = int(SEVERITY_THRESHOLDS.get(tier, 40.0))
+                return f"Elevated anomaly risk score (score={risk_score} >= {threshold})"
             return "Multiple risk indicators detected"
 
         return "; ".join(reasons[:3])

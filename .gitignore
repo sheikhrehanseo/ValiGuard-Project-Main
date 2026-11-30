@@ -31,6 +31,7 @@ data/valiguard.db
 valiguard.db
 backups/
 docs/
+qie_history/
 # QIE Validator
 validator_wallet_info.txt
 validator_output*.txt

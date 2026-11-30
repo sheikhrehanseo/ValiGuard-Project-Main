@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 
 import requests
+import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -140,7 +141,10 @@ def test_validator_set_handles_pagination(monkeypatch):
     assert all(item[2] == 3 for item in requested_pages)
 
 
-def test_node_probe_evm_fallback_when_tendermint_absent(monkeypatch):
+@pytest.mark.parametrize(("sync_result", "expected"), [
+    (False, True), ({"currentBlock": "0x10", "highestBlock": "0x20"}, False), (None, None),
+])
+def test_node_probe_evm_fallback_when_tendermint_absent(monkeypatch, sync_result, expected):
     import app as app_module
 
     class FakeResponse:
@@ -163,6 +167,8 @@ def test_node_probe_evm_fallback_when_tendermint_absent(monkeypatch):
         if json.get("method") == "eth_blockNumber":
             # Public EVM endpoint returns block height in hex (e.g. 0x12a05 = 76293)
             return FakeResponse({"jsonrpc": "2.0", "id": 1, "result": "0x12a05"})
+        if json.get("method") == "eth_syncing":
+            return FakeResponse({"jsonrpc": "2.0", "id": 1, "result": sync_result})
         return FakeResponse({})
 
     monkeypatch.setattr(app_module.requests, "post", fake_post)
@@ -170,7 +176,17 @@ def test_node_probe_evm_fallback_when_tendermint_absent(monkeypatch):
 
     assert res["available"] is True
     assert res["online"] is True
-    assert res["synced"] is True
+    assert res["synced"] is expected
     assert res["block_height"] == 76293
-    assert len(calls) == 2
+    assert [payload["method"] for _, payload in calls] == ["status", "eth_blockNumber", "eth_syncing"]
+    monkeypatch.setattr(app_module, "_fetch_node_telemetry", lambda: res)
+    node = app_module.app.test_client().get("/api/v1/qie/node/status").get_json()["data"]["node"]
+    assert node["healthy"] is expected
+    assert node["syncing"] is (None if expected is None else not expected)
+    manager = QIENodeManager()
+    monkeypatch.setattr(manager, "_rpc_call", lambda *args: {})
+    health = manager.check_node_health()
+    assert health["height"] == 76293
+    assert health["healthy"] is (expected is True)
+    assert health["sync_info"]["catching_up"] is node["syncing"]
 

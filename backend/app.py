@@ -355,20 +355,25 @@ logger.info(f"Database initialized at {db_manager.config.db_url}")
 register_auth_routes(app)
 
 
+def _node_status_payload(telemetry: Dict[str, Any]) -> Dict[str, Any]:
+    synced = telemetry.get("synced") if telemetry.get("online") else None
+    return {
+        "online": telemetry.get("online", False),
+        "healthy": synced,
+        "syncing": None if synced is None else not synced,
+        "height": telemetry.get("block_height", 0),
+        "rpc_url": qie_manager.rpc_url,
+        "chain_id": qie_manager.chain_id,
+    }
+
+
 def _start_node_status_broadcaster(interval: float = 10.0) -> None:
     """Broadcast node health over the WebSocket feed every `interval` seconds."""
     def _broadcast():
         while True:
             try:
                 telemetry = _fetch_node_telemetry()
-                socket_manager.emit_node_status({
-                    "online": telemetry.get("online", False),
-                    "healthy": telemetry.get("synced", False),
-                    "height": telemetry.get("block_height", 0),
-                    "syncing": not telemetry.get("synced", False),
-                    "rpc_url": qie_manager.rpc_url,
-                    "chain_id": qie_manager.chain_id,
-                })
+                socket_manager.emit_node_status(_node_status_payload(telemetry))
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Node status broadcast failed: %s", exc)
             time.sleep(interval)
@@ -466,8 +471,7 @@ def _settled_bridge_qie():
 def _traffic_history(session, last_day: datetime) -> List[Dict[str, Any]]:
     first_day = last_day - timedelta(days=6)
     day = func.date(Transaction.timestamp)
-    # The explorer stores additional token movements as <hash>#logN or <hash>#ttN.
-    # Keep the existing row total, but count their parent only once in the Tx Count chart.
+    # Explorer token movements and IBC messages share their parent hash before '#'.
     tx_hash = Transaction.tx_hash
     if session.bind.dialect.name == "sqlite":
         separator = func.instr(tx_hash, "#")
@@ -639,16 +643,12 @@ def get_qie_node_status():
 
     try:
         telemetry = _fetch_node_telemetry()
+        node = _node_status_payload(telemetry)
 
         data = {
             "node": {
-                "online": telemetry.get("online", False),
-                "healthy": telemetry.get("synced", False),
-                "height": telemetry.get("block_height", 0),
-                "syncing": not telemetry.get("synced", False),
-                "rpc_url": qie_manager.rpc_url,
+                **node,
                 "evm_rpc_url": getattr(qie_manager, "evm_rpc_url", "http://localhost:8545"),
-                "chain_id": qie_manager.chain_id,
             },
             "model_loaded": anomaly_model.is_loaded(),
             "feed_health": (
@@ -660,7 +660,7 @@ def get_qie_node_status():
                 "node_info": {"moniker": telemetry.get("moniker", "")},
                 "sync_info": {
                     "latest_block_height": telemetry.get("block_height", 0),
-                    "catching_up": not telemetry.get("synced", False),
+                    "catching_up": node["syncing"],
                 },
             },
         }
@@ -1057,6 +1057,10 @@ def get_transaction_history():
             return error_response("flagged must be true or false", "INVALID_FILTER", request_id, 400)
         flagged_filter = flagged_raw.lower() == "true"
 
+    sort_mode = (request.args.get("sort") or "timestamp").strip().lower()
+    if sort_mode not in ("timestamp", "recent"):
+        return error_response("sort must be timestamp or recent", "INVALID_SORT", request_id, 400)
+
     try:
         from_date = _parse_alert_datetime(request.args.get("from"), "from")
         to_date = _parse_alert_datetime(request.args.get("to"), "to")
@@ -1101,10 +1105,20 @@ def get_transaction_history():
                 to_date = to_date + timedelta(days=1) - timedelta(microseconds=1)
             query = query.filter(Transaction.timestamp <= to_date)
 
-        query = query.order_by(
-            Transaction.timestamp.desc(),
-            Transaction.id.desc(),
-        )
+        if sort_mode == "recent":
+            query = query.order_by(
+                func.coalesce(
+                    Transaction.updated_at,
+                    Transaction.created_at,
+                    Transaction.timestamp,
+                ).desc(),
+                Transaction.id.desc(),
+            )
+        else:
+            query = query.order_by(
+                Transaction.timestamp.desc(),
+                Transaction.id.desc(),
+            )
         total = int(query.count() or 0)
         transactions = query.offset(offset).limit(limit).all()
         history = []
@@ -1602,7 +1616,7 @@ def _probe_node_telemetry() -> Dict[str, Any]:
                     **base,
                     "available": True,
                     "online": True,
-                    "synced": not bool(sync_info.get("catching_up", True)),
+                    "synced": not sync_info["catching_up"] if isinstance(sync_info.get("catching_up"), bool) else None,
                     "block_height": int(sync_info.get("latest_block_height", 0) or 0),
                     "moniker": (result.get("node_info", {}) or {}).get("moniker", ""),
                 }
@@ -1611,21 +1625,15 @@ def _probe_node_telemetry() -> Dict[str, Any]:
         except Exception as td_exc:
             logger.debug(f"Tendermint status probe fell back to EVM: {td_exc}")
 
-        evm_url = getattr(qie_manager, "evm_rpc_url", None) or qie_manager.rpc_url
-        evm_response = _post_rpc(
-            evm_url,
-            {"jsonrpc": "2.0", "id": 1, "method": "eth_blockNumber", "params": []},
-        )
-        evm_response.raise_for_status()
-        hex_height = (evm_response.json() or {}).get("result")
-        if isinstance(hex_height, str) and hex_height.startswith(("0x", "0X")):
-            height = int(hex_height, 16)
+        sync_info = qie_manager.get_evm_sync_info()
+        if sync_info:
+            catching_up = sync_info["catching_up"]
             return {
                 **base,
                 "available": True,
                 "online": True,
-                "synced": height > 0,
-                "block_height": height,
+                "synced": None if catching_up is None else not catching_up,
+                "block_height": int(sync_info["latest_block_height"]),
                 "moniker": qie_manager.moniker,
             }
         return base

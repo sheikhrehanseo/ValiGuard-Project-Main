@@ -217,6 +217,18 @@ class QIENodeManager:
             return result
         return None
 
+    def get_evm_sync_info(self, timeout: int = 3) -> Dict[str, Any]:
+        height = self.get_evm_block_number(timeout=timeout)
+        if height is None:
+            return {}
+        reply = self.evm_rpc_call("eth_syncing", [], timeout=timeout)
+        catching_up = None
+        if reply is False:
+            catching_up = False
+        elif isinstance(reply, dict) and "currentBlock" in reply and "highestBlock" in reply:
+            catching_up = True
+        return {"latest_block_height": str(height), "catching_up": catching_up}
+
     def get_evm_block_by_number(
         self, block_identifier: Any = "latest", full_transactions: bool = True, timeout: int = 3
     ) -> Dict[str, Any]:
@@ -844,13 +856,14 @@ class QIENodeManager:
             status = self._rpc_call("status")
 
             if not status:
-                evm_height = self.get_evm_block_number(timeout=3)
-                if evm_height is not None and evm_height > 0:
+                sync_info = self.get_evm_sync_info()
+                if sync_info:
+                    catching_up = sync_info["catching_up"]
                     return {
-                        "healthy": True,
-                        "message": "Node is healthy (via EVM RPC)",
-                        "height": evm_height,
-                        "sync_info": {"latest_block_height": str(evm_height), "catching_up": False},
+                        "healthy": catching_up is False,
+                        "message": {False: "Node synced", True: "Node syncing", None: "Sync status unknown"}[catching_up],
+                        "height": int(sync_info["latest_block_height"]),
+                        "sync_info": sync_info,
                         "validator_info": {},
                     }
                 return {
@@ -865,9 +878,9 @@ class QIENodeManager:
             validator_info = status.get("validator_info", {})
 
             height = int(sync_info.get("latest_block_height", 0))
-            catching_up = sync_info.get("catching_up", False)
+            catching_up = sync_info.get("catching_up")
 
-            healthy = not catching_up and height > 0
+            healthy = catching_up is False and height > 0
 
             message = "Node is healthy" if healthy else "Node is syncing or not responding"
             if catching_up:
@@ -1225,8 +1238,8 @@ class QIENodeManager:
 
         health = self.check_node_health()
         return {
-            "synced": False,
-            "message": "Node did not sync within timeout",
+            "synced": (None if health.get("sync_info", {}).get("catching_up") is None else health["healthy"]),
+            "message": health["message"],
             "attempts": max_attempts,
             "height": health["height"],
         }
