@@ -1,0 +1,222 @@
+"use client";
+
+import { useState, useEffect, useRef } from 'react';
+import { ethers } from 'ethers';
+import { fetchQieBalance } from '../lib/walletBalance.mjs';
+import { Wallet } from 'lucide-react';
+import {
+    authenticateWallet,
+    getDemoWallet,
+    setWalletContext,
+    clearWalletContext,
+    getToken,
+    setToken,
+    isAuthenticated
+} from '../lib/api';
+
+// Demo (no-MetaMask) fallback only when explicitly enabled at build time.
+const DEMO_MODE = process.env.NEXT_PUBLIC_DEMO_MODE === 'true';
+
+
+export default function WalletConnect({ onConnect }) {
+    const [walletAddress, setWalletAddress] = useState(null);
+    const [balance, setBalance] = useState(null);
+    const [isConnecting, setIsConnecting] = useState(false);
+    const [isAuthenticating, setIsAuthenticating] = useState(false);
+    const [error, setError] = useState(null);
+    const [authError, setAuthError] = useState(null);
+    const [isDemo, setIsDemo] = useState(false);
+
+    const isAuthenticatingRef = useRef(false);
+    const isConnectingRef = useRef(false);
+
+    // Auto-connect if permission already granted
+    useEffect(() => {
+        if (typeof window !== 'undefined' && window.ethereum) {
+            window.ethereum.request({ method: 'eth_accounts' })
+                .then(handleAccountsChanged)
+                .catch((err) => console.warn("Wallet auto-check skipped:", err));
+
+            window.ethereum.on('accountsChanged', handleAccountsChanged);
+        }
+        return () => {
+            if (typeof window !== 'undefined' && window.ethereum) {
+                window.ethereum.removeListener('accountsChanged', handleAccountsChanged);
+            }
+        };
+    }, []);
+
+    const signInWithBackend = async (address, signMessage) => {
+        // Guard against duplicate / concurrent calls
+        if (isAuthenticatingRef.current) return false;
+        isAuthenticatingRef.current = true;
+        setIsAuthenticating(true);
+        try {
+            await authenticateWallet(address, signMessage);
+            // Register for transparent 401 re-auth in authedFetch.
+            setWalletContext({ address, signMessage });
+            setAuthError(null);
+            return true;
+        } catch (err) {
+            console.warn('Backend sign-in failed:', err);
+            setAuthError(err.message || 'Authentication failed');
+            return false;
+        } finally {
+            setIsAuthenticating(false);
+            isAuthenticatingRef.current = false;
+        }
+    };
+
+    const handleAccountsChanged = async (accounts) => {
+        if (accounts && accounts.length > 0) {
+            const address = accounts[0];
+            fetchBalance(address);
+
+            if (typeof window !== 'undefined' && window.ethereum) {
+                const provider = new ethers.BrowserProvider(window.ethereum);
+                const signer = await provider.getSigner();
+                const signMessage = (msg) => signer.signMessage(msg);
+                setWalletContext({ address, signMessage });
+
+                // Check if existing token in localStorage is already valid for this address
+                let authed = false;
+                const token = getToken();
+                if (token) {
+                    try {
+                        const meRes = await fetch('/api/v1/auth/me', {
+                            headers: { Authorization: `Bearer ${token}` }
+                        });
+                        if (meRes.ok) {
+                            const meData = await meRes.json();
+                            if (meData.success && meData.data?.address?.toLowerCase() === address.toLowerCase()) {
+                                authed = true;
+                            }
+                        }
+                    } catch (e) {
+                        // ignore network issue, proceed to sign in
+                    }
+                }
+
+                if (!authed) {
+                    authed = await signInWithBackend(address, signMessage);
+                }
+
+                if (authed) {
+                    setWalletAddress(address);
+                    setAuthError(null);
+                    if (onConnect) onConnect(address);
+                }
+            }
+        } else {
+            setWalletAddress(null);
+            ++balanceRequest.current;
+            setBalance(null);
+            setToken(null);
+            clearWalletContext();
+            if (onConnect) onConnect(null);
+        }
+    };
+
+    const balanceRequest = useRef(0);
+    const fetchBalance = async (address) => {
+        const requestId = ++balanceRequest.current;
+        setBalance(null);
+        try {
+            const value = await fetchQieBalance('', address);
+            if (requestId === balanceRequest.current) setBalance(value);
+        } catch (err) {
+            console.warn('QIE balance unavailable:', err?.message || err);
+        }
+    };
+
+    const connectWallet = async () => {
+        if (isConnectingRef.current) return;
+        isConnectingRef.current = true;
+        setIsConnecting(true);
+        setError(null);
+        setAuthError(null);
+
+        try {
+            if (typeof window !== 'undefined' && window.ethereum) {
+                const provider = new ethers.BrowserProvider(window.ethereum);
+                const accounts = await provider.send("eth_requestAccounts", []);
+                await handleAccountsChanged(accounts);
+            } else if (DEMO_MODE) {
+                console.log("MetaMask unavailable. Using Demo Wallet with backend auth.");
+                const demoWallet = await getDemoWallet();
+                const signMessage = (msg) => demoWallet.signMessage(msg);
+                setWalletContext({ address: demoWallet.address, signMessage });
+                setBalance("1000.00");
+                const ok = await signInWithBackend(demoWallet.address, signMessage);
+                if (ok) {
+                    setWalletAddress(demoWallet.address);
+                    setIsDemo(true);
+                    if (onConnect) onConnect(demoWallet.address);
+                }
+            } else {
+                setError("No wallet found. Connect with MetaMask.");
+            }
+        } catch (err) {
+            console.warn("Wallet connection failed:", err);
+            if (err.code === 4001) {
+                setError("Connection rejected");
+            } else {
+                setError("Connection failed");
+            }
+        } finally {
+            setIsConnecting(false);
+            isConnectingRef.current = false;
+        }
+    };
+
+    const disconnectWallet = () => {
+        ++balanceRequest.current;
+        setWalletAddress(null);
+        setBalance(null);
+        setIsDemo(false);
+        setToken(null);
+        clearWalletContext();
+        if (onConnect) onConnect(null);
+    };
+
+    return (
+        <div className="wallet-control flex flex-col items-end">
+            <button
+                id="wallet-connect-button"
+                onClick={walletAddress ? disconnectWallet : connectWallet}
+                className={walletAddress ? 'wallet-button connected' : 'wallet-button'}
+                aria-label={walletAddress ? 'Disconnect wallet ' + walletAddress : undefined}
+                disabled={isConnecting || isAuthenticating}
+            >
+                {walletAddress ? (
+                    <>
+                        <div className="w-2 h-2 bg-green-500 rounded-full"></div>
+                        <span className="font-mono">{walletAddress.substring(0, 6)}...{walletAddress.substring(walletAddress.length - 4)}</span>
+                        {isDemo && <span className="text-[10px] text-slate-400 ml-1">DEMO</span>}
+                    </>
+                ) : (
+                    <>
+                        <Wallet className="w-4 h-4" />
+                        {isConnecting || isAuthenticating ? 'Connecting...' : 'Connect wallet'}
+                    </>
+                )}
+            </button>
+            {isAuthenticating && (
+                <div className="text-xs text-blue-400 mt-1 mr-1">Signing in...</div>
+            )}
+            {walletAddress && balance === null && (
+                <div className="text-xs text-slate-400 mt-1 mr-1">QIE balance unavailable</div>
+            )}
+            {walletAddress && balance !== null && (
+                <div className="text-xs text-slate-400 mt-1 mr-1 font-mono">
+                    {parseFloat(balance).toFixed(4)} QIE
+                </div>
+            )}
+            {(error || authError) && (
+                <div role="status" className="text-xs text-red-400 mt-1 mr-1">
+                    {error || authError}
+                </div>
+            )}
+        </div>
+    );
+}
