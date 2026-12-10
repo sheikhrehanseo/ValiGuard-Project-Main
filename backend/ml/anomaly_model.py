@@ -196,12 +196,19 @@ class AnomalyModel:
             tx_hash = getattr(transaction, "tx_hash", None)
             tx_ts = getattr(transaction, "timestamp", None)
 
-            # Snapshot causal prior numeric values BEFORE extract_features updates rolling history.
+            # Snapshot causal prior positive numeric values BEFORE extract_features updates rolling history.
             if hasattr(active_extractor, "get_prior_values"):
                 try:
-                    historical_values = active_extractor.get_prior_values(tx_hash, as_of=tx_ts)
+                    historical_values = active_extractor.get_prior_values(
+                        tx_hash, as_of=tx_ts, positive_only=True
+                    )
                 except TypeError:
-                    historical_values = active_extractor.get_prior_values(tx_hash)
+                    try:
+                        historical_values = active_extractor.get_prior_values(
+                            tx_hash, as_of=tx_ts
+                        )
+                    except TypeError:
+                        historical_values = active_extractor.get_prior_values(tx_hash)
             else:
                 historical_values = list(getattr(active_extractor, "_value_history", ()))
 
@@ -250,41 +257,36 @@ class AnomalyModel:
                 # Traffic-rate scaling must not push an unflagged ML inlier into Medium (>= 40).
                 risk_score = min(risk_score, 39)
 
-            # Keep explicit value outlier and sender burst signals monotonic
-            # with the ML detector output, gated against tiny cold-start baselines.
             value_available = transaction.value is not None
             tx_val = float(transaction.value) if value_available else 0.0
             historical_max = max(historical_values, default=0.0)
-            is_value_outlier = value_available and (
-                features[0] >= 2.0
-                or (
-                    len(historical_values) >= 5
-                    and historical_max >= 1.0
-                    and tx_val >= 100.0
-                    and tx_val >= historical_max * 10
-                )
-            )
-            freq_dev = float(features[1])
 
-            if is_value_outlier:
-                risk_score = max(risk_score, 80)
-            elif value_available and tx_val > 0 and (freq_dev >= 2.0 or features[0] >= 1.5):
-                risk_score = max(risk_score, 65)
-            elif value_available and tx_val > 0 and (freq_dev >= 0.8 or features[0] >= 1.15):
-                risk_score = max(risk_score, 45)
-            elif value_available and tx_val == 0 and freq_dev >= 4.0:
-                risk_score = max(risk_score, 65)
-            elif value_available and tx_val == 0 and freq_dev >= 2.2:
-                risk_score = max(risk_score, 45)
-            elif (
+            if (
                 value_available
-                and tx_val == 0
-                and risk_score >= 40
-                and freq_dev < 1.5
+                and tx_val <= 0.0
                 and not watchlist_match
+                and raw_risk_override is None
             ):
-                # Prevent routine 0-QIE oracle heartbeats during off-hours from false-alarming
-                risk_score = 25
+                # Routine explicit 0-value contract/system entries remain Low unless watchlisted.
+                risk_score = min(risk_score, 25)
+                prediction = 1
+            else:
+                # Positive (> 0) transfers and value=None entries use Isolation Forest scoring,
+                # preserving only high-magnitude value outlier and watchlist safeguards.
+                is_value_outlier = (
+                    value_available
+                    and tx_val >= 100.0
+                    and (
+                        features[0] >= 2.0
+                        or (
+                            len(historical_values) >= 5
+                            and historical_max >= 1.0
+                            and tx_val >= historical_max * 10
+                        )
+                    )
+                )
+                if is_value_outlier:
+                    risk_score = max(risk_score, 80)
 
             if watchlist_match:
                 risk_score = max(risk_score, 85)
@@ -409,10 +411,12 @@ class AnomalyModel:
         if value_available:
             if value_norm > 1.5 or effective_spike >= 2.0:
                 reasons.append(f"{effective_spike:.1f}x volume spike vs. baseline")
-            elif value_norm > 1.0 or effective_spike > 1.2:
+            elif value_norm >= 0.75 or effective_spike > 1.2:
                 reasons.append("elevated transaction value")
+        else:
+            reasons.append("unverified transfer amount")
 
-        # 2. Temporal pattern via continuous angle recovery (0..24h)
+        # 2. Temporal pattern via continuous angle recovery (0..24h & Mon..Sun)
         hour_sin, hour_cos = float(features[2]), float(features[3])
         if abs(hour_sin) > 1e-9 or abs(hour_cos) > 1e-9:
             hour = (math.atan2(hour_sin, hour_cos) / (2.0 * math.pi) * 24.0) % 24.0
@@ -421,24 +425,37 @@ class AnomalyModel:
             elif 1.0 <= hour < 5.5:
                 reasons.append("off-hours activity (early morning)")
 
-        # 3. Frequency burst
+        if len(features) >= 6:
+            day_sin, day_cos = float(features[4]), float(features[5])
+            if abs(day_sin) > 1e-9 or abs(day_cos) > 1e-9:
+                weekday = int(round((math.atan2(day_sin, day_cos) / (2.0 * math.pi) * 7.0) % 7.0)) % 7
+                if weekday >= 5:
+                    reasons.append("unusual weekend activity")
+
+        # 3. Sender cadence / novelty
         if freq_dev > 2.0:
             reasons.append(f"unusual transaction frequency ({freq_dev + 1.0:.1f}x baseline)")
         elif freq_dev > 0.5:
             reasons.append("moderately elevated activity")
+        elif freq_dev <= -0.9:
+            reasons.append("first-time or rare sender address")
 
         if not reasons:
             if decision_score is not None and (prediction == -1 or decision_score < 0):
                 tier = severity_from_score(risk_score)
                 threshold = int(SEVERITY_THRESHOLDS.get(tier, 40.0))
                 return (
+                    f"Unusual combination of amount, timing, and sender activity — "
                     f"Multivariate Isolation Forest outlier "
                     f"(decision={decision_score:.3f}, score={risk_score} >= {threshold})"
                 )
             if risk_score >= 40:
                 tier = severity_from_score(risk_score)
                 threshold = int(SEVERITY_THRESHOLDS.get(tier, 40.0))
-                return f"Elevated anomaly risk score (score={risk_score} >= {threshold})"
+                return (
+                    f"Transaction pattern diverges from recent network baseline "
+                    f"(score={risk_score} >= {threshold})"
+                )
             return "Multiple risk indicators detected"
 
         return "; ".join(reasons[:3])

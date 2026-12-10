@@ -28,6 +28,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 
 import WalletConnect from '../components/WalletConnect';
 import { authedFetch, isAuthenticated, getToken } from '../lib/api';
+import { formatHumanReason } from '../lib/reasonFormat.mjs';
 import { io } from 'socket.io-client';
 import { Line, Bar } from 'react-chartjs-2';
 import {
@@ -1570,10 +1571,10 @@ export default function Dashboard() {
                                                                             <span className={`text-xs font-bold ${style.text}`}>{style.label}</span>
                                                                             <span className="text-[11px] text-slate-400">{formatTimeAgo(alert.timestamp || alert.created_at)}</span>
                                                                         </div>
-                                                                        <p className="text-xs text-slate-200 truncate">{alert.reason || alert.message || 'ML anomaly detected'}</p>
-                                                                        {alert.initial_reason && alert.initial_reason !== alert.reason && (
+                                                                        <p className="text-xs text-slate-200 truncate">{formatHumanReason(alert.reason || alert.message, 'Unusual transaction flagged by anomaly model')}</p>
+                                                                        {alert.initial_reason && formatHumanReason(alert.initial_reason) !== formatHumanReason(alert.reason || alert.message) && (
                                                                             <p className="text-[11px] text-slate-400 truncate italic">
-                                                                                Original trigger: {alert.initial_reason}
+                                                                                Original trigger: {formatHumanReason(alert.initial_reason)}
                                                                             </p>
                                                                         )}
                                                                         <div className="text-[11px] text-slate-400 font-mono">
@@ -1866,9 +1867,6 @@ export default function Dashboard() {
                                                                 </div>
                                                             </div>
                                                             <div className="flex items-center gap-1.5">
-                                                                <span className="px-2 py-0.5 rounded text-[10px] font-mono uppercase bg-slate-900 text-slate-300 border border-slate-700" title={`Voting power source: ${v.source}`}>
-                                                                    {v.source || 'rpc'}
-                                                                </span>
                                                                 <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${v.is_active ? 'bg-green-500/10 text-green-400 border border-green-500/20' : 'bg-amber-500/10 text-amber-400 border border-amber-500/20'}`}>
                                                                     {v.is_active ? 'Online' : 'Offline'}
                                                                 </span>
@@ -2187,16 +2185,12 @@ export default function Dashboard() {
                                                                     )}
                                                                 </div>
 
-                                                                <p className="text-slate-200 text-sm mt-1">{alert.message || alert.reason || 'Flagged by ML model'}</p>
-
-                                                                {alert.reason && alert.reason !== alert.message && (
-                                                                    <p className="text-xs text-slate-400 mt-1 italic">
-                                                                        Reasoning: {alert.reason}
-                                                                    </p>
-                                                                )}
-                                                                {alert.initial_reason && alert.initial_reason !== alert.reason && (
+                                                                <p className="text-slate-200 text-sm mt-1">
+                                                                    {formatHumanReason(alert.reason || alert.message, 'Unusual transaction pattern flagged by anomaly model')}
+                                                                </p>
+                                                                {alert.initial_reason && formatHumanReason(alert.initial_reason) !== formatHumanReason(alert.reason || alert.message) && (
                                                                     <p className="text-xs text-slate-400 mt-0.5 italic">
-                                                                        Original trigger: {alert.initial_reason}
+                                                                        Original trigger: {formatHumanReason(alert.initial_reason)}
                                                                     </p>
                                                                 )}
 
@@ -2561,7 +2555,7 @@ export default function Dashboard() {
                                                 <X className="w-3.5 h-3.5" />
                                             </button>
                                         </div>
-                                        <p className="text-xs text-slate-200 mt-1 line-clamp-2">{toast.reason || toast.message || 'Security alert triggered'}</p>
+                                        <p className="text-xs text-slate-200 mt-1 line-clamp-2">{formatHumanReason(toast.reason || toast.message, 'Unusual transaction flagged by security monitor')}</p>
                                         <div className="mt-2 flex items-center gap-2">
                                             <button
                                                 type="button"

@@ -6,14 +6,16 @@ and the QIE Mainnet Explorer REST API v2.
 Reference: https://docs.qie.digital/how-to-become-a-validator-on-qie-v3
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import urlparse
 
 import requests
@@ -52,6 +54,87 @@ def get_configured_bridge_contracts() -> Set[str]:
     }
 
 
+_BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+
+
+def _bech32_polymod(values: List[int]) -> int:
+    generator = (0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)
+    chk = 1
+    for value in values:
+        top = chk >> 25
+        chk = ((chk & 0x1FFFFFF) << 5) ^ value
+        for i in range(5):
+            chk ^= generator[i] if ((top >> i) & 1) else 0
+    return chk
+
+
+def _bech32_hrp_expand(hrp: str) -> List[int]:
+    return [ord(x) >> 5 for x in hrp] + [0] + [ord(x) & 31 for x in hrp]
+
+
+def _convert_bits(data: Iterable[int], from_bits: int, to_bits: int, pad: bool = True) -> Optional[List[int]]:
+    acc = 0
+    bits = 0
+    ret: List[int] = []
+    maxv = (1 << to_bits) - 1
+    max_acc = (1 << (from_bits + to_bits - 1)) - 1
+    for value in data:
+        if value < 0 or (value >> from_bits):
+            return None
+        acc = ((acc << from_bits) | value) & max_acc
+        bits += from_bits
+        while bits >= to_bits:
+            bits -= to_bits
+            ret.append((acc >> bits) & maxv)
+    if pad:
+        if bits:
+            ret.append((acc << (to_bits - bits)) & maxv)
+    elif bits >= from_bits or ((acc << (to_bits - bits)) & maxv):
+        return None
+    return ret
+
+
+def _bech32_encode(hrp: str, data_5bit: List[int]) -> str:
+    combined = data_5bit + [0] * 6
+    polymod = _bech32_polymod(_bech32_hrp_expand(hrp) + combined) ^ 1
+    checksum = [(polymod >> 5 * (5 - i)) & 31 for i in range(6)]
+    return hrp + "1" + "".join(_BECH32_CHARSET[d] for d in data_5bit + checksum)
+
+
+def derive_validator_addresses(address: Optional[str]) -> Dict[str, Optional[str]]:
+    """
+    Verify and decode a valid 20-byte Cosmos Bech32 address (qievaloper1... / qie1...)
+    into its matching valoper, account (qie1...), and EVM (0x...) forms.
+    Returns None values for synthetic or non-Bech32 inputs.
+    """
+    empty = {"valoper": None, "account": None, "evm": None}
+    if not address or not isinstance(address, str):
+        return empty
+    bech = address.strip().lower()
+    if any(ord(x) < 33 or ord(x) > 126 for x in bech):
+        return empty
+    pos = bech.rfind("1")
+    if pos < 1 or pos + 7 > len(bech):
+        return empty
+    hrp = bech[:pos]
+    if hrp not in ("qievaloper", "qie"):
+        return empty
+    data = [_BECH32_CHARSET.find(ch) for ch in bech[pos + 1 :]]
+    if any(d < 0 for d in data):
+        return empty
+    if _bech32_polymod(_bech32_hrp_expand(hrp) + data) != 1:
+        return empty
+    raw_bytes = _convert_bits(data[:-6], 5, 8, pad=False)
+    if raw_bytes is None or len(raw_bytes) != 20:
+        return empty
+    payload_5bit = data[:-6]
+    return {
+        "valoper": _bech32_encode("qievaloper", payload_5bit),
+        "account": _bech32_encode("qie", payload_5bit),
+        "evm": "0x" + bytes(raw_bytes).hex(),
+    }
+
+
 class QIENodeManager:
     """Manager for QIE node operations, Tendermint RPC, and Standard EVM JSON-RPC interactions."""
 
@@ -78,6 +161,8 @@ class QIENodeManager:
         self.node_process: Optional[subprocess.Popen] = None
         self.is_running = False
         self._validator_set_cache: Dict[str, Any] = {"result": None, "fetched_at": 0.0}
+        self._live_validators_cache: Dict[str, Any] = {"result": None, "fetched_at": 0.0}
+        self._validator_activity_cache: Dict[str, Any] = {"key": None, "result": {}, "fetched_at": 0.0}
         self.last_evm_mempool_status: Dict[str, Any] = {
             "available": None,
             "source": "unknown",
@@ -597,30 +682,54 @@ class QIENodeManager:
 
                 uptime = None
                 missed_periods = item.get("missed_blocks_periods")
+                missed_recent = 0
                 if isinstance(missed_periods, list) and missed_periods:
                     last_period = missed_periods[-1] if isinstance(missed_periods[-1], dict) else {}
                     blocks_win = float(last_period.get("blocks") or 0)
                     missed = float(last_period.get("missed") or 0)
                     if blocks_win > 0:
                         uptime = round(max(0.0, min(100.0, ((blocks_win - missed) / blocks_win) * 100.0)), 2)
+                    first_period = missed_periods[0] if isinstance(missed_periods[0], dict) else {}
+                    try:
+                        missed_recent = int(float(first_period.get("missed") or 0))
+                    except (ValueError, TypeError):
+                        missed_recent = 0
 
-                if uptime is None:
-                    signing = item.get("signing_info") if isinstance(item.get("signing_info"), dict) else {}
-                    missed_counter = signing.get("missed_blocks_counter")
-                    if missed_counter is not None:
-                        try:
-                            missed_val = float(missed_counter)
-                            uptime = round(max(0.0, min(100.0, ((10000.0 - missed_val) / 10000.0) * 100.0)), 2)
-                        except (ValueError, TypeError):
-                            uptime = None
+                signing = item.get("signing_info") if isinstance(item.get("signing_info"), dict) else {}
+                missed_counter = signing.get("missed_blocks_counter")
+                signing_missed = 0
+                if missed_counter is not None:
+                    try:
+                        signing_missed = int(float(missed_counter))
+                    except (ValueError, TypeError):
+                        signing_missed = 0
+                if uptime is None and missed_counter is not None:
+                    try:
+                        missed_val = float(missed_counter)
+                        uptime = round(max(0.0, min(100.0, ((10000.0 - missed_val) / 10000.0) * 100.0)), 2)
+                    except (ValueError, TypeError):
+                        uptime = None
+
+                slashes = item.get("slashes")
+                slashes_count = len(slashes) if isinstance(slashes, list) else 0
+                has_downtime_warning = (
+                    missed_recent > 0
+                    or signing_missed >= 100
+                    or (uptime is not None and uptime < 99.0)
+                )
+                onchain_alerts = (1 if jailed else 0) + slashes_count + (1 if has_downtime_warning else 0)
 
                 validators_out.append({
                     "address": addr,
+                    "hex_address": str(item.get("hex_address") or "").strip().lower(),
                     "name": moniker,
                     "stake_amount": stake_qie,
                     "voting_power": 0.0,
                     "uptime_percentage": uptime,
                     "is_active": is_active,
+                    "jailed": jailed,
+                    "slashes_count": slashes_count,
+                    "onchain_alerts": onchain_alerts,
                 })
 
             validators_out.sort(key=lambda v: (v["is_active"], v["stake_amount"]), reverse=True)
@@ -634,6 +743,310 @@ class QIENodeManager:
             return validators_out
 
         return validators_out
+
+    def _get_cached_live_validators(self, timeout: int = 4) -> List[Dict[str, Any]]:
+        """Cache get_live_network_validators() briefly to keep dashboard refreshes fast."""
+        now = time.time()
+        cached = self._live_validators_cache.get("result")
+        if cached and now - self._live_validators_cache.get("fetched_at", 0.0) < 30.0:
+            return cached
+        live_vals = self.get_live_network_validators(timeout=timeout)
+        if live_vals:
+            self._live_validators_cache = {"result": live_vals, "fetched_at": now}
+        return live_vals
+
+    def get_validator_onchain_activity(
+        self,
+        addresses: Iterable[str],
+        timeout: int = 3,
+    ) -> Dict[str, Dict[str, Optional[int]]]:
+        """
+        Fetch live per-validator transaction counts (Explorer /counters or EVM RPC
+        eth_getTransactionCount fallback) and live consensus health alert counts
+        (jailed, slashing events, and missed-block alerts) keyed by address.
+        """
+        derived_map: Dict[str, Dict[str, Optional[str]]] = {}
+        for raw_addr in addresses:
+            norm = str(raw_addr or "").strip()
+            if not norm:
+                continue
+            derived = derive_validator_addresses(norm)
+            if derived["evm"]:
+                derived_map[norm.lower()] = derived
+
+        if not derived_map:
+            return {}
+
+        cache_key = tuple(sorted(derived_map.keys()))
+        now = time.time()
+        if (
+            self._validator_activity_cache.get("key") == cache_key
+            and now - self._validator_activity_cache.get("fetched_at", 0.0) < 60.0
+        ):
+            return dict(self._validator_activity_cache.get("result") or {})
+
+        live_vals = self._get_cached_live_validators(timeout=max(timeout, 4))
+        alerts_by_addr = {
+            str(v.get("address") or "").strip().lower(): int(v.get("onchain_alerts", 0) or 0)
+            for v in live_vals
+            if v.get("address")
+        }
+
+        base_explorer = (self.explorer_api_url or "").strip().rstrip("/")
+
+        def _fetch_tx_count(item: Tuple[str, str]) -> Tuple[str, Optional[int]]:
+            key_addr, evm_addr = item
+            if base_explorer:
+                try:
+                    resp = requests.get(
+                        f"{base_explorer}/addresses/{evm_addr}/counters",
+                        timeout=timeout,
+                    )
+                    if resp.ok:
+                        data = resp.json() or {}
+                        tx_cnt = int(data.get("transactions_count") or 0)
+                        tt_cnt = int(data.get("token_transfers_count") or 0)
+                        return key_addr, tx_cnt + tt_cnt
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug(f"Validator Explorer counter lookup failed ({evm_addr}): {exc}")
+
+            nonce_hex = self.evm_rpc_call("eth_getTransactionCount", [evm_addr, "latest"], timeout=timeout)
+            if isinstance(nonce_hex, str) and nonce_hex.startswith(("0x", "0X")):
+                try:
+                    return key_addr, int(nonce_hex, 16)
+                except ValueError:
+                    return key_addr, None
+            if isinstance(nonce_hex, int):
+                return key_addr, nonce_hex
+            return key_addr, None
+
+        tx_pairs = [
+            (key_addr, derived["evm"])
+            for key_addr, derived in derived_map.items()
+            if derived["evm"]
+        ]
+        tx_counts: Dict[str, Optional[int]] = {}
+        if tx_pairs:
+            with ThreadPoolExecutor(max_workers=min(8, len(tx_pairs))) as pool:
+                for key_addr, count in pool.map(_fetch_tx_count, tx_pairs):
+                    tx_counts[key_addr] = count
+
+        out: Dict[str, Dict[str, Optional[int]]] = {}
+        for key_addr in derived_map:
+            out[key_addr] = {
+                "transactions": tx_counts.get(key_addr),
+                "alerts": alerts_by_addr.get(key_addr),
+            }
+
+        if any(v["transactions"] is not None or v["alerts"] is not None for v in out.values()):
+            self._validator_activity_cache = {
+                "key": cache_key,
+                "result": dict(out),
+                "fetched_at": now,
+            }
+        return out
+
+    @staticmethod
+    def _is_verified_bridge_contract_name(name: Optional[str]) -> bool:
+        """Return True for verified bridge contracts while excluding DEX pools, tokens, and oracles."""
+        lower = (name or "").strip().lower()
+        if "bridge" not in lower:
+            return False
+        excluded = ("oracle", "prediction", "swap", "liquidity", "wrapped", "token")
+        return not any(tok in lower for tok in excluded)
+
+    def _probe_evm_bridge_status(self, address: str, timeout: int = 3) -> Optional[str]:
+        """
+        Verify an EVM bridge contract exists on-chain (eth_getCode) and check
+        standard OpenZeppelin paused() state via eth_call (0x5c975abb).
+        Returns 'active', 'paused', 'inactive', or None if RPC is unreachable.
+        """
+        code = self.evm_rpc_call("eth_getCode", [address, "latest"], timeout=timeout)
+        if code is None:
+            return None
+        if not isinstance(code, str) or code.strip().lower() in ("", "0x", "0x0"):
+            return "inactive"
+
+        paused_raw = self.evm_rpc_call(
+            "eth_call",
+            [{"to": address, "data": "0x5c975abb"}, "latest"],
+            timeout=timeout,
+        )
+        if isinstance(paused_raw, str) and paused_raw.startswith(("0x", "0X")) and len(paused_raw) >= 66:
+            try:
+                if int(paused_raw, 16) != 0:
+                    return "paused"
+            except ValueError:
+                pass
+        return "active"
+
+    def _fetch_live_ibc_bridges(self, timeout: int = 4) -> tuple[List[Dict[str, Any]], bool]:
+        """Discover live IBC channels and counterparty chains from Cosmos REST."""
+        base_rest = (QIE_COSMOS_REST_URL or "").strip().rstrip("/")
+        if not base_rest:
+            return [], False
+
+        channels_url = f"{base_rest}/ibc/core/channel/v1/channels?pagination.limit=100"
+        try:
+            resp = requests.get(channels_url, timeout=timeout)
+            if not resp.ok:
+                return [], False
+            payload = resp.json()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(f"Cosmos IBC channel discovery failed ({channels_url}): {exc}")
+            return [], False
+
+        if not isinstance(payload, dict) or not isinstance(payload.get("channels"), list):
+            return [], False
+
+        discovered: List[Dict[str, Any]] = []
+        for item in payload["channels"]:
+            if not isinstance(item, dict):
+                continue
+            channel_id = str(item.get("channel_id") or "").strip()
+            port_id = str(item.get("port_id") or "transfer").strip()
+            state = str(item.get("state") or "").upper()
+            if not channel_id:
+                continue
+
+            peer_chain = None
+            try:
+                cs_url = f"{base_rest}/ibc/core/channel/v1/channels/{channel_id}/ports/{port_id}/client_state"
+                cs_resp = requests.get(cs_url, timeout=timeout)
+                if cs_resp.ok:
+                    cs_data = cs_resp.json() or {}
+                    identified = cs_data.get("identified_client_state") or {}
+                    client_state = (
+                        identified.get("client_state")
+                        if isinstance(identified, dict)
+                        else cs_data.get("client_state")
+                    )
+                    if isinstance(client_state, dict) and client_state.get("chain_id"):
+                        peer_chain = str(client_state["chain_id"]).strip()
+            except Exception:  # noqa: BLE001
+                peer_chain = None
+
+            status = "active" if state == "STATE_OPEN" else "inactive"
+            label = f"IBC ({channel_id} -> {peer_chain})" if peer_chain else f"IBC ({channel_id})"
+            discovered.append({
+                "address": f"ibc:{port_id}:{channel_id}",
+                "chain_name": label,
+                "status": status,
+                "source": "ibc",
+            })
+
+        return discovered, True
+
+    def _fetch_explorer_bridge_contracts(self, timeout: int = 4) -> tuple[Dict[str, str], bool]:
+        """Search verified bridge smart contracts from QIE Explorer API v2."""
+        base_explorer = (self.explorer_api_url or "").strip().rstrip("/")
+        if not base_explorer:
+            return {}, False
+
+        discovered: Dict[str, str] = {}
+        explorer_ok = False
+        for path in ("/smart-contracts?q=Bridge", "/search?q=bridge"):
+            url = f"{base_explorer}{path}"
+            try:
+                resp = requests.get(url, timeout=timeout)
+                if not resp.ok:
+                    continue
+                payload = resp.json()
+                explorer_ok = True
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(f"QIE Explorer bridge lookup failed ({url}): {exc}")
+                continue
+
+            items = payload if isinstance(payload, list) else (payload.get("items") or [])
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                addr_obj = item.get("address") if isinstance(item.get("address"), dict) else {}
+                raw_addr = (
+                    addr_obj.get("hash")
+                    or item.get("address_hash")
+                    or item.get("hash")
+                    or (item.get("address") if isinstance(item.get("address"), str) else "")
+                )
+                addr = str(raw_addr or "").strip().lower()
+                if not addr.startswith("0x") or len(addr) != 42:
+                    continue
+                name = (
+                    item.get("name")
+                    or addr_obj.get("name")
+                    or ""
+                ).strip()
+                item_type = str(item.get("type") or "").lower()
+                if item_type and item_type not in ("contract", "address"):
+                    continue
+                if self._is_verified_bridge_contract_name(name):
+                    discovered[addr] = name
+
+        return discovered, explorer_ok
+
+    def get_live_network_bridges(
+        self,
+        known_addresses: Optional[Iterable[str]] = None,
+        timeout: int = 4,
+    ) -> Dict[str, Any]:
+        """
+        Discover and health-check live bridges across Cosmos IBC channels and
+        verified EVM bridge contracts using live RPC/Explorer queries.
+        """
+        ibc_bridges, ibc_checked = self._fetch_live_ibc_bridges(timeout=timeout)
+        evm_candidates, explorer_checked = self._fetch_explorer_bridge_contracts(timeout=timeout)
+
+        configured = get_configured_bridge_contracts()
+        for addr in configured:
+            norm = str(addr).strip().lower()
+            if norm.startswith("0x") and norm not in evm_candidates:
+                evm_candidates[norm] = f"QIE Bridge ({norm[:8]}...{norm[-4:]})"
+
+        for addr in known_addresses or ():
+            norm = str(addr).strip().lower()
+            if norm.startswith("0x") and len(norm) == 42 and norm not in evm_candidates:
+                evm_candidates[norm] = f"QIE Bridge ({norm[:8]}...{norm[-4:]})"
+
+        # Best-effort name resolution for configured/known EVM contracts via Explorer
+        if explorer_checked and evm_candidates:
+            base_explorer = (self.explorer_api_url or "").strip().rstrip("/")
+            for addr in list(evm_candidates.keys()):
+                if not evm_candidates[addr].startswith("QIE Bridge ("):
+                    continue
+                try:
+                    addr_resp = requests.get(f"{base_explorer}/addresses/{addr}", timeout=timeout)
+                    if addr_resp.ok:
+                        info = addr_resp.json() or {}
+                        verified_name = str(info.get("name") or "").strip()
+                        if verified_name and (
+                            addr in configured or self._is_verified_bridge_contract_name(verified_name)
+                        ):
+                            evm_candidates[addr] = verified_name
+                except Exception:  # noqa: BLE001
+                    pass
+
+        evm_bridges: List[Dict[str, Any]] = []
+        evm_checked = False
+        for addr, name in evm_candidates.items():
+            status = self._probe_evm_bridge_status(addr, timeout=timeout)
+            if status is None:
+                continue
+            evm_checked = True
+            evm_bridges.append({
+                "address": addr,
+                "chain_name": name,
+                "status": status,
+                "source": "evm",
+            })
+
+        return {
+            "bridges": ibc_bridges + evm_bridges,
+            "ibc_checked": ibc_checked,
+            "explorer_checked": explorer_checked,
+            "evm_checked": evm_checked,
+        }
 
     def get_evm_pending_transactions_status(self, timeout: int = 3) -> Dict[str, Any]:
         """
@@ -1047,6 +1460,25 @@ class QIENodeManager:
                 ):
                     break
 
+            # Tendermint /validators returns consensus hex_addresses; enrich with operator_address
+            # when possible so validator-stats matches stored qievaloper1... rows cleanly via RPC.
+            if any(
+                isinstance(item, dict)
+                and re.fullmatch(r"[0-9a-fA-F]{40}", str(item.get("address") or ""))
+                for item in validators
+            ):
+                live_vals = self._get_cached_live_validators()
+                hex_to_op = {
+                    v["hex_address"]: v["address"]
+                    for v in live_vals
+                    if v.get("hex_address") and v.get("address")
+                }
+                for item in validators:
+                    if isinstance(item, dict):
+                        hex_addr = str(item.get("address") or "").strip().lower()
+                        if hex_addr in hex_to_op:
+                            item["operator_address"] = hex_to_op[hex_addr]
+
             res = {
                 "success": True,
                 "validators": validators,
@@ -1058,6 +1490,26 @@ class QIENodeManager:
                 self._validator_set_cache = {"result": res, "fetched_at": now}
             return res
         except Exception as e:
+            if "cosmos.directory" in self.rpc_url.lower() or "qie.digital" in self.rpc_url.lower():
+                live_vals = self._get_cached_live_validators()
+                if live_vals:
+                    res = {
+                        "success": True,
+                        "validators": [
+                            {
+                                "address": v["address"],
+                                "operator_address": v["address"],
+                                "voting_power": str(v["voting_power"]),
+                            }
+                            for v in live_vals
+                        ],
+                        "block_height": block_height,
+                        "total": len(live_vals),
+                        "message": "Validator set retrieved from live QIE directory",
+                    }
+                    if per_page == 100:
+                        self._validator_set_cache = {"result": res, "fetched_at": now}
+                    return res
             logger.debug(f"Unable to retrieve validator set: {e}")
             return {
                 "success": False,

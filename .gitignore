@@ -23,6 +23,7 @@ Thumbs.db
 .vscode/
 .idea/
 .agents/
+.agent/
 
 # ValiGuard Specific
 data/valiguard.db
@@ -32,6 +33,10 @@ valiguard.db
 backups/
 docs/
 qie_history/
+new_frontend/
+new_frontend_2/
+new_frontend_3/
+new_frontend_4/
 # QIE Validator
 validator_wallet_info.txt
 validator_output*.txt

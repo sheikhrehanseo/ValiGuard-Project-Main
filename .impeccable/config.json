@@ -1,0 +1,28 @@
+{
+  "buildPath": "code",
+  "hook": {
+    "enabled": true,
+    "limits": {
+      "maxFindings": 5,
+      "maxChars": 8000
+    }
+  },
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "design-system-font",
+        "value": "urbanist",
+        "createdAt": "2026-12-03T04:03:39.466Z",
+        "reason": "design-taste-frontend start.mjs deal selected urbanist pairing for new_frontend_4 without editing root DESIGN.md"
+      },
+      {
+        "rule": "design-system-font",
+        "value": "dm mono",
+        "createdAt": "2026-12-03T04:03:39.594Z",
+        "reason": "design-taste-frontend start.mjs deal selected urbanist pairing (Urbanist + DM Mono) for new_frontend_4 without editing root DESIGN.md"
+      }
+    ]
+  }
+}

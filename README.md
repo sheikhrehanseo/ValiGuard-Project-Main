@@ -1,7 +1,7 @@
 # ValiGuard AI 🛡️
 > **Advanced QIE Blockchain Validator & Security Monitoring Dashboard**
 
-![ValiGuard AI Dashboard](https://github.com/sunnyshin8/ValiGuard-AI/raw/main/frontend/public/dashboard-preview.png)
+The dashboard served on port 3001 is in [new_frontend](new_frontend/README.md). The original UI is preserved in the `frontend` directory.
 
 **ValiGuard AI** is a next-generation validator dashboard that combines real-time blockchain monitoring with AI-powered anomaly detection. It is designed to secure the QIE network by identifying suspicious transaction patterns across bridges.
 
@@ -19,7 +19,7 @@
 
 ### Prerequisites
 *   Python 3.12+
-*   Node.js 16+
+*   Node.js 20.9+
 *   WSL2 (for Windows users)
 
 ### Installation & Setup
@@ -39,7 +39,7 @@
 
 3.  **Setup Frontend Dependencies**
     ```bash
-    cd frontend
+    cd new_frontend
     npm install
     cd ..
     ```
@@ -105,7 +105,7 @@ If you prefer initializing and running services individually:
 
 4.  **Run Frontend**
     ```bash
-    cd frontend
+    cd new_frontend
     npm run dev
     ```
 

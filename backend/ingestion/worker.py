@@ -32,6 +32,7 @@ from database.db import DatabaseConfig, DatabaseManager
 from database.models import (
     Alert,
     Bridge,
+    BridgeStatus,
     SeverityLevel,
     Transaction,
     TransactionStatus,
@@ -851,6 +852,7 @@ class IngestionWorker:
         self._last_tm_block_height: Optional[int] = None
         self._last_explorer_sync: float = 0.0
         self._last_validator_sync: float = 0.0
+        self._last_bridge_sync: float = 0.0
         self._last_recovery_sync: float = 0.0
         self._erc20_metadata_cache: Dict[str, Tuple[Optional[int], Optional[str]]] = {}
         self._erc20_cache_lock = threading.Lock()
@@ -1189,6 +1191,9 @@ class IngestionWorker:
             if now - self._last_validator_sync >= 30.0:
                 self._sync_live_qie_validators()
                 self._last_validator_sync = now
+            if now - self._last_bridge_sync >= 30.0:
+                self._sync_live_qie_bridges()
+                self._last_bridge_sync = now
 
         if use_public_qie:
             if now - self._last_explorer_sync >= 10.0:
@@ -1291,6 +1296,95 @@ class IngestionWorker:
                         existing.is_active = bool(v_data["is_active"])
         except Exception as exc:
             logger.debug(f"Live validator sync skipped: {exc}")
+
+    def _sync_live_qie_bridges(self) -> None:
+        """
+        Upsert real live QIE bridges (Cosmos IBC channels and verified EVM bridge
+        contracts with live RPC health checks) and retire/clean stale rows.
+        """
+        if (
+            not hasattr(self.db_manager, "get_session")
+            or not hasattr(self.node_manager, "get_live_network_bridges")
+        ):
+            return
+        try:
+            configured = get_configured_bridge_contracts()
+            known_evm: Set[str] = set(configured)
+            with self.db_manager.get_session() as session:
+                for row in session.query(Bridge).all():
+                    addr = (row.address or "").strip().lower()
+                    if addr.startswith("0x") and (
+                        addr in configured or "bridge" in (row.chain_name or "").lower()
+                    ):
+                        known_evm.add(addr)
+
+            result = self.node_manager.get_live_network_bridges(known_addresses=known_evm)
+            if not isinstance(result, dict):
+                return
+            live_bridges = result.get("bridges") or []
+            ibc_checked = bool(result.get("ibc_checked"))
+            evm_checked = bool(result.get("evm_checked"))
+            explorer_checked = bool(result.get("explorer_checked"))
+            if not live_bridges and not ibc_checked and not evm_checked and not explorer_checked:
+                return
+
+            status_map = {
+                "active": BridgeStatus.ACTIVE,
+                "paused": BridgeStatus.PAUSED,
+                "inactive": BridgeStatus.INACTIVE,
+            }
+            now_naive = _utc_now_naive()
+            synced_addrs: Set[str] = set()
+
+            with self.db_manager.get_session() as session:
+                for b_data in live_bridges:
+                    addr = str(b_data.get("address") or "").strip().lower()
+                    if not addr:
+                        continue
+                    synced_addrs.add(addr)
+                    chain_name = str(b_data.get("chain_name") or "QIE Bridge").strip()
+                    b_status = status_map.get(
+                        str(b_data.get("status") or "").lower(), BridgeStatus.INACTIVE
+                    )
+
+                    existing = session.query(Bridge).filter_by(address=addr).first()
+                    if existing is None:
+                        session.add(Bridge(
+                            address=addr,
+                            chain_name=chain_name,
+                            status=b_status,
+                            last_verified_at=now_naive,
+                        ))
+                    else:
+                        existing.status = b_status
+                        existing.last_verified_at = now_naive
+                        if chain_name and (
+                            not chain_name.startswith("QIE Bridge (")
+                            or not existing.chain_name
+                        ):
+                            existing.chain_name = chain_name
+
+                for existing in session.query(Bridge).all():
+                    ex_addr = (existing.address or "").strip().lower()
+                    if ex_addr in synced_addrs:
+                        continue
+                    has_txs = (
+                        session.query(Transaction.id).filter_by(bridge_id=existing.id).first()
+                        is not None
+                    )
+                    if ex_addr == "bridge:qie:native-transfer" and not has_txs:
+                        session.delete(existing)
+                    elif ex_addr.startswith("ibc:") and ibc_checked:
+                        existing.status = BridgeStatus.INACTIVE
+                        existing.last_verified_at = now_naive
+                    elif ex_addr.startswith("0x") and evm_checked and explorer_checked and ex_addr not in configured:
+                        if not has_txs and "bridge" not in (existing.chain_name or "").lower():
+                            session.delete(existing)
+                        else:
+                            existing.status = BridgeStatus.INACTIVE
+                            existing.last_verified_at = now_naive
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(f"Live bridge sync skipped: {exc}")
 
     def _fetch_explorer_recent_txs(self) -> Iterable[Dict[str, Any]]:
         """Fetch recent confirmed & pending transactions from QIE Explorer API v2."""

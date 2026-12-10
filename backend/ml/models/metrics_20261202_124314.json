@@ -1,0 +1,27 @@
+{
+  "accuracy": 0.9905,
+  "precision": 0.9548,
+  "recall": 1.0,
+  "f1_score": 0.9769,
+  "false_positive_rate": 0.0118,
+  "false_negative_rate": 0.0,
+  "true_positives": 1500,
+  "true_negatives": 5929,
+  "false_positives": 71,
+  "false_negatives": 0,
+  "total_normal": 6000,
+  "total_anomalies": 1500,
+  "split_mode": "chronological_80_20",
+  "train_samples": 24000,
+  "test_samples": 6000,
+  "anomaly_eval_source": "qie_calibrated_synthetic",
+  "best_params": {
+    "contamination": 0.005,
+    "n_estimators": 200,
+    "max_samples": 512,
+    "max_features": 1.0
+  },
+  "mean_inference_ms": 13.165,
+  "model_version": "20261202_124314",
+  "trained_at": "2026-12-02T07:43:14.119666"
+}

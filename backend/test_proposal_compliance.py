@@ -327,15 +327,16 @@ def test_fr4_and_fr6_alert_tiers_socket_webhook_and_audit_history(tmp_path, monk
 
 def test_fr5_dashboard_and_packaging_contracts():
     """FR5 & NFR Usability: Dashboard single-pane UI cues, Nginx proxy config, and pinned dependencies."""
-    page_js = (ROOT_DIR / "frontend" / "src" / "app" / "page.js").read_text(encoding="utf-8")
+    page_js = (ROOT_DIR / "new_frontend" / "src" / "app" / "page.js").read_text(encoding="utf-8")
     assert "bg-emerald-500/10" in page_js
-    assert "Live Security Alerts" in page_js
-    assert "Validator Health & Voting Power" in page_js
-    assert "Bridge Route Liquidity Distribution" in page_js
-    assert "QIE Volume" in page_js
+    assert "Security alerts" in page_js
+    assert "Validator voting power" in page_js
+    assert "Settled bridge liquidity" in page_js
+    panels_js = (ROOT_DIR / "new_frontend" / "src" / "components" / "TelemetryPanels.js").read_text(encoding="utf-8")
+    assert "Network QIE" in panels_js and "Bridge QIE" in panels_js
     assert "w-[70%]" not in page_js
 
-    wallet_js = (ROOT_DIR / "frontend" / "src" / "components" / "WalletConnect.js").read_text(encoding="utf-8")
+    wallet_js = (ROOT_DIR / "new_frontend" / "src" / "components" / "WalletConnect.js").read_text(encoding="utf-8")
     assert 'setBalance("1000.00")' in wallet_js
 
     prod_conf = (ROOT_DIR / "nginx" / "valiguard.prod.conf").read_text(encoding="utf-8")

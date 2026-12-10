@@ -507,6 +507,216 @@ class TestMLPipelineIntegration:
             assert result["severity"] in valid_severities
             assert isinstance(result["reason"], str)
 
+    def test_zero_value_history_does_not_dilute_positive_normalization(self):
+        """Zero-value transactions must stay 0.0-normalized without collapsing >0 percentiles."""
+        from ml.feature_extraction import FeatureExtractor
+
+        extractor = FeatureExtractor(history_size=100)
+        base_ts = datetime(2026, 11, 15, 10, 0, 0)
+
+        for i in range(20):
+            extractor.extract_features(
+                MockTransaction(value=100.0, sender=f"0xpos{i}", timestamp=base_ts + timedelta(minutes=i))
+            )
+        for i in range(80):
+            zero_feat = extractor.extract_features(
+                MockTransaction(value=0.0, sender=f"0xzero{i % 2}", timestamp=base_ts + timedelta(minutes=20 + i))
+            )
+            assert zero_feat[0] == 0.0
+
+        probe = extractor.extract_features(
+            MockTransaction(value=100.0, sender="0xprobe", timestamp=base_ts + timedelta(minutes=105))
+        )
+        assert probe[0] == pytest.approx(1.0, abs=0.05)
+
+    def test_steady_high_volume_contract_and_burst_frequency(self):
+        """Steady contracts stay near baseline cadence while sudden sender floods spike."""
+        from ml.feature_extraction import FeatureExtractor
+
+        extractor = FeatureExtractor(history_size=500)
+        base_ts = datetime(2026, 11, 15, 10, 0, 0)
+
+        # Steady contract sends 1 tx every minute for 90 minutes (5 per 5m window)
+        for minute in range(90):
+            extractor.extract_features(
+                MockTransaction(
+                    value=0.0,
+                    sender="0xsteadycontract",
+                    timestamp=base_ts + timedelta(minutes=minute),
+                )
+            )
+        steady_feat = extractor.extract_features(
+            MockTransaction(
+                value=0.0,
+                sender="0xsteadycontract",
+                timestamp=base_ts + timedelta(minutes=91),
+            )
+        )
+        assert steady_feat[1] <= 1.0
+
+        # Burst sender fires 8 rapid txs within 2 minutes after no prior burst cadence
+        burst_feats = []
+        for idx in range(8):
+            feat = extractor.extract_features(
+                MockTransaction(
+                    value=50.0,
+                    sender="0xburstattacker",
+                    timestamp=base_ts + timedelta(minutes=92, seconds=idx * 15),
+                )
+            )
+            burst_feats.append(feat[1])
+        assert max(burst_feats) >= 2.0
+
+    def test_zero_value_kept_low_unless_watchlisted(self, tmp_path):
+        """Explicit value == 0.0 stays Low unless matched on watchlist; value=None still runs detector."""
+        from types import SimpleNamespace
+        from ml.anomaly_model import AnomalyModel
+        from ml.watchlist import WalletWatchlist
+
+        watchlist = WalletWatchlist(initial_addresses=["0xbad000000000000000000000000000000000bad"])
+        model = AnomalyModel(model_dir=str(tmp_path), watchlist=watchlist)
+        model.detector = SimpleNamespace(
+            model=None,
+            model_version="mock-if",
+            is_loaded=lambda: True,
+            get_metadata=lambda: {"normalization_percentile": 95.0},
+            predict_raw=lambda _features, context=None: {
+                "prediction": -1,
+                "decision_score": -0.20,
+            },
+        )
+
+        routine_zero = model.score(
+            SimpleNamespace(
+                tx_hash="0xzero_ok",
+                sender="0xcontract",
+                receiver="0xdst",
+                value=0.0,
+                timestamp=datetime(2026, 11, 15, 12, 0, 0),
+                asset_symbol="QIE",
+                asset_address=None,
+            )
+        )
+        assert routine_zero["risk_score"] < 40
+        assert routine_zero["severity"] == "low"
+        assert routine_zero["prediction"] == "normal"
+
+        flagged_zero = model.score(
+            SimpleNamespace(
+                tx_hash="0xzero_bad",
+                sender="0xbad000000000000000000000000000000000bad",
+                receiver="0xdst",
+                value=0.0,
+                timestamp=datetime(2026, 11, 15, 12, 1, 0),
+                asset_symbol="QIE",
+                asset_address=None,
+            )
+        )
+        assert flagged_zero["risk_score"] >= 85
+        assert flagged_zero["severity"] == "critical"
+
+        unknown_val = model.score(
+            SimpleNamespace(
+                tx_hash="0xraw_none",
+                sender=None,
+                receiver=None,
+                value=None,
+                timestamp=datetime(2026, 11, 15, 12, 2, 0),
+                asset_symbol="QIE",
+                asset_address=None,
+            )
+        )
+        assert unknown_val["risk_score"] >= 40
+        assert unknown_val["prediction"] == "anomaly"
+
+    def test_train_model_chronological_80_20_split(self, tmp_path, monkeypatch):
+        """train_model.main supports --from-db chronological 80/20 splitting cleanly."""
+        from database.db import DatabaseConfig, DatabaseManager
+        from database.models import Transaction, TransactionStatus
+        import ml.train_model as tm
+
+        db_path = tmp_path / "split_test.db"
+        db_url = f"sqlite:///{db_path.as_posix()}"
+        db = DatabaseManager(DatabaseConfig(db_url=db_url))
+        db.init_db()
+
+        base_ts = datetime(2026, 11, 1, 8, 0, 0)
+        with db.get_session() as session:
+            for i in range(250):
+                session.add(
+                    Transaction(
+                        tx_hash=f"0xsplit{i:04x}",
+                        source_chain="QIE",
+                        destination_chain="QIE",
+                        value=0.0 if i % 5 else float(10 + (i % 50)),
+                        asset_symbol="QIE",
+                        sender=f"0xsender{i % 10}",
+                        receiver="0xdst",
+                        timestamp=base_ts + timedelta(minutes=i * 3),
+                        status=TransactionStatus.CONFIRMED,
+                        is_flagged=False,
+                    )
+                )
+        db.engine.dispose()
+
+        monkeypatch.setattr(tm, "_CURRENT_DIR", tmp_path)
+        _model, _ext, metrics = tm.main([
+            "--from-db",
+            "--db-url",
+            db_url,
+            "--limit",
+            "250",
+            "--train-ratio",
+            "0.8",
+        ])
+
+        assert metrics["split_mode"] == "chronological_80_20"
+        assert metrics["train_samples"] == 200
+        assert metrics["test_samples"] == 50
+        assert metrics["total_normal"] == 50
+        assert (tmp_path / "models" / "isolation_forest_latest.joblib").exists()
+        assert (tmp_path / "models" / "metrics_latest.json").exists()
+
+    def test_generate_reason_explains_weekend_novel_sender_and_high_value(self):
+        """Weekend transfers, near-cap amounts, unseen senders, and raw amounts avoid bare fallback strings."""
+        from ml.anomaly_model import AnomalyModel
+        import math
+
+        model = AnomalyModel(model_dir="nonexistent/path")
+
+        # Saturday (weekday=5) + near-p95 value (0.9) + unseen sender (-1.0)
+        sat_angle = (5.0 / 7.0) * 2.0 * math.pi
+        noon_angle = (12.0 / 24.0) * 2.0 * math.pi
+        sat_reason = model._generate_reason(
+            features=np.array([
+                0.9, -1.0,
+                math.sin(noon_angle), math.cos(noon_angle),
+                math.sin(sat_angle), math.cos(sat_angle),
+            ]),
+            risk_score=49,
+            prediction=-1,
+            value_spike_ratio=0.9,
+            watchlist_match=None,
+            value_available=True,
+            decision_score=-0.058,
+        )
+        assert "elevated transaction value" in sat_reason
+        assert "unusual weekend activity" in sat_reason
+        assert "first-time or rare sender address" in sat_reason
+        assert "decision=" not in sat_reason
+
+        raw_reason = model._generate_reason(
+            features=np.array([0.0, 0.0, math.sin(noon_angle), math.cos(noon_angle), 0.0, 1.0]),
+            risk_score=45,
+            prediction=-1,
+            value_spike_ratio=0.0,
+            watchlist_match=None,
+            value_available=False,
+            decision_score=-0.03,
+        )
+        assert "unverified transfer amount" in raw_reason
+        assert "decision=" not in raw_reason
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

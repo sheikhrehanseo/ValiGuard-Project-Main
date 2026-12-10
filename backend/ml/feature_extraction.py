@@ -58,36 +58,60 @@ class FeatureExtractor:
         self._value_history: deque = deque(maxlen=history_size)
         self._value_hashes: deque = deque(maxlen=history_size)
         self._value_timestamps: deque = deque(maxlen=history_size)
+        # Positive-only value history (> 0) so routine 0-QIE calls never dilute real transfer scales
+        self._positive_value_history: deque = deque(maxlen=history_size)
+        self._positive_value_hashes: deque = deque(maxlen=history_size)
+        self._positive_value_timestamps: deque = deque(maxlen=history_size)
 
-    def get_prior_values(
-        self,
+    @staticmethod
+    def _filter_prior_values(
+        values: deque,
+        hashes: deque,
+        timestamps: deque,
         tx_hash: Optional[str] = None,
         as_of: Optional[datetime] = None,
     ) -> List[float]:
-        """Return historical numeric values at or before `as_of`, excluding `tx_hash`."""
         cutoff = _as_naive_utc(as_of) if as_of is not None else None
-        use_timestamps = (
-            cutoff is not None
-            and len(self._value_timestamps) == len(self._value_history)
-        )
+        use_timestamps = cutoff is not None and len(timestamps) == len(values)
         if not tx_hash and not use_timestamps:
-            return list(self._value_history)
+            return list(values)
 
         prior: List[float] = []
         if use_timestamps:
-            for val, h, val_ts in zip(
-                self._value_history, self._value_hashes, self._value_timestamps
-            ):
+            for val, h, val_ts in zip(values, hashes, timestamps):
                 if tx_hash and h == tx_hash:
                     continue
                 if val_ts <= cutoff:
                     prior.append(val)
         else:
-            for val, h in zip(self._value_history, self._value_hashes):
+            for val, h in zip(values, hashes):
                 if tx_hash and h == tx_hash:
                     continue
                 prior.append(val)
         return prior
+
+    def get_prior_values(
+        self,
+        tx_hash: Optional[str] = None,
+        as_of: Optional[datetime] = None,
+        positive_only: bool = False,
+    ) -> List[float]:
+        """Return historical numeric values at or before `as_of`, excluding `tx_hash`."""
+        if positive_only:
+            return self._filter_prior_values(
+                self._positive_value_history,
+                self._positive_value_hashes,
+                self._positive_value_timestamps,
+                tx_hash=tx_hash,
+                as_of=as_of,
+            )
+        return self._filter_prior_values(
+            self._value_history,
+            self._value_hashes,
+            self._value_timestamps,
+            tx_hash=tx_hash,
+            as_of=as_of,
+        )
 
     def extract_features(
         self,
@@ -147,7 +171,7 @@ class FeatureExtractor:
 
         tx_hash = getattr(transaction, "tx_hash", None)
         tx_ts = getattr(transaction, "timestamp", None)
-        history_list = self.get_prior_values(tx_hash, as_of=tx_ts)
+        history_list = self.get_prior_values(tx_hash, as_of=tx_ts, positive_only=True)
         if exclude_latest and history_list and not tx_hash:
             prior_values = [v for v in history_list[:-1] if v > 0]
         else:
@@ -206,18 +230,21 @@ class FeatureExtractor:
 
     def _extract_value_feature(self, transaction) -> float:
         """
-        Extract normalized transaction value.
+        Extract normalized transaction value against positive (> 0) transfer history.
 
         Returns:
-            Normalized value in [0, 2.0] range (0.0 when value is unavailable).
+            Normalized value in [0, 2.0] range (0.0 when value is None or <= 0).
         """
         if transaction.value is None:
             return 0.0
         value = float(transaction.value)
+        if value <= 0.0:
+            return 0.0
 
         prior_values = self.get_prior_values(
             getattr(transaction, "tx_hash", None),
             as_of=getattr(transaction, "timestamp", None),
+            positive_only=True,
         )
         if len(prior_values) < 10:
             return min(np.log1p(max(value, 0.0)) / 20.0, 1.0)
@@ -236,11 +263,13 @@ class FeatureExtractor:
         historical_transactions: Optional[List] = None,
     ) -> float:
         """
-        Calculate frequency deviation from the causal rolling per-sender baseline.
+        Calculate frequency deviation relative to the sender's own rolling cadence.
 
         Only considers observations with `cutoff_time <= ts <= timestamp` and
         excludes the current `tx_hash` if it was already recorded (e.g., on
-        pending -> confirmed re-scoring).
+        pending -> confirmed re-scoring). Compares the sender's 5-minute window
+        count against its own prior rate so steady high-volume system contracts
+        are not falsely treated as anomalies.
         """
         sender = transaction.sender
         if not sender or sender == "unknown":
@@ -275,9 +304,6 @@ class FeatureExtractor:
         if recent_sender == 0:
             return -1.0
 
-        unique_senders = max(len({s for _, s in window_entries}), 1)
-        sender_active_count = float(recent_sender + 1)
-
         burst_cutoff = timestamp - timedelta(minutes=5)
         short_sender_count = (
             sum(
@@ -287,18 +313,17 @@ class FeatureExtractor:
             )
             + 1
         )
-        burst_deviation = float(short_sender_count - 1) if short_sender_count >= 4 else -1.0
-
-        if unique_senders > 1:
-            other_count = recent_all - recent_sender
-            peer_avg = other_count / float(unique_senders - 1)
-            peer_deviation = (sender_active_count / max(peer_avg, 1.0)) - 1.0
-            deviation = max(peer_deviation, burst_deviation)
+        prior_outside = [
+            ts for ts, s in window_entries if s == sender and ts < burst_cutoff
+        ]
+        earliest_window = min(ts for ts, _ in window_entries)
+        prior_minutes = (burst_cutoff - earliest_window).total_seconds() / 60.0
+        if prior_outside and prior_minutes >= 5.0:
+            self_expected_5m = max(len(prior_outside) / (prior_minutes / 5.0), 1.0)
         else:
-            solo_expected = max(float(recent_all), 3.0)
-            solo_deviation = (sender_active_count / solo_expected) - 1.0
-            deviation = max(solo_deviation, burst_deviation)
+            self_expected_5m = 1.0
 
+        deviation = (float(short_sender_count) / self_expected_5m) - 1.0
         return float(min(max(deviation, -1.0), 10.0))
 
     def _extract_temporal_features(
@@ -319,6 +344,26 @@ class FeatureExtractor:
 
         return hour_sin, hour_cos, day_sin, day_cos
 
+    @staticmethod
+    def _upsert_value_deques(
+        values: deque,
+        hashes: deque,
+        timestamps: deque,
+        numeric_value: float,
+        tx_hash: Optional[str],
+        timestamp: datetime,
+    ) -> None:
+        if tx_hash:
+            for v_idx, v_hash in enumerate(hashes):
+                if v_hash == tx_hash:
+                    values[v_idx] = numeric_value
+                    if v_idx < len(timestamps):
+                        timestamps[v_idx] = timestamp
+                    return
+        values.append(numeric_value)
+        hashes.append(tx_hash)
+        timestamps.append(timestamp)
+
     def _update_history(self, transaction) -> None:
         """Update rolling history once per logical tx_hash, omitting None values from _value_history."""
         timestamp = _as_naive_utc(getattr(transaction, "timestamp", None))
@@ -338,18 +383,23 @@ class FeatureExtractor:
                         numeric_value if numeric_value is not None else prev_val,
                     )
                     if numeric_value is not None:
-                        updated_val = False
-                        for v_idx, v_hash in enumerate(self._value_hashes):
-                            if v_hash == tx_hash:
-                                self._value_history[v_idx] = numeric_value
-                                if v_idx < len(self._value_timestamps):
-                                    self._value_timestamps[v_idx] = timestamp
-                                updated_val = True
-                                break
-                        if not updated_val:
-                            self._value_history.append(numeric_value)
-                            self._value_hashes.append(tx_hash)
-                            self._value_timestamps.append(timestamp)
+                        self._upsert_value_deques(
+                            self._value_history,
+                            self._value_hashes,
+                            self._value_timestamps,
+                            numeric_value,
+                            tx_hash,
+                            timestamp,
+                        )
+                        if numeric_value > 0:
+                            self._upsert_value_deques(
+                                self._positive_value_history,
+                                self._positive_value_hashes,
+                                self._positive_value_timestamps,
+                                numeric_value,
+                                tx_hash,
+                                timestamp,
+                            )
                     return
 
         self._history.append((timestamp, sender, numeric_value))
@@ -359,6 +409,10 @@ class FeatureExtractor:
             self._value_history.append(numeric_value)
             self._value_hashes.append(tx_hash)
             self._value_timestamps.append(timestamp)
+            if numeric_value > 0:
+                self._positive_value_history.append(numeric_value)
+                self._positive_value_hashes.append(tx_hash)
+                self._positive_value_timestamps.append(timestamp)
 
     def reset(self) -> None:
         """Clear rolling history."""
@@ -367,6 +421,9 @@ class FeatureExtractor:
         self._value_history.clear()
         self._value_hashes.clear()
         self._value_timestamps.clear()
+        self._positive_value_history.clear()
+        self._positive_value_hashes.clear()
+        self._positive_value_timestamps.clear()
 
     def get_feature_count(self) -> int:
         """Return number of features in the vector."""

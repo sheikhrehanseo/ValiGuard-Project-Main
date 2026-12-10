@@ -40,7 +40,11 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import joinedload, selectinload
 
 # Import QIE node manager
-from backend.qie_node_manager import QIENodeManager, get_configured_bridge_contracts
+from backend.qie_node_manager import (
+    QIENodeManager,
+    derive_validator_addresses,
+    get_configured_bridge_contracts,
+)
 
 # Import ML anomaly model (Task 5.2 — Isolation Forest Pipeline)
 from ml.anomaly_model import AnomalyModel, get_model
@@ -522,16 +526,17 @@ def _compute_bridge_analytics(session) -> Dict[str, Any]:
 
     for b in bridges_rows:
         chain = b.chain_name or "QIE"
+        is_active_row = b.status == BridgeStatus.ACTIVE
         entry = route_map.setdefault(chain, {
             "chain": chain,
-            "status": b.status.value if b.status else "active",
+            "status": b.status.value if b.status else "inactive",
             "transactions": 0,
             "volume": 0.0,
             "settled_volume": 0.0,
             "flagged": 0,
-            "is_verified_bridge": True,
+            "is_verified_bridge": is_active_row,
         })
-        if b.status == BridgeStatus.ACTIVE:
+        if is_active_row:
             entry["status"] = "active"
             entry["is_verified_bridge"] = True
 
@@ -596,7 +601,9 @@ def _compute_bridge_analytics(session) -> Dict[str, Any]:
     )
 
     verified_routes_count = sum(
-        1 for item in bridge_routes if item.get("is_verified_bridge")
+        1
+        for item in bridge_routes
+        if item.get("is_verified_bridge") and item.get("status") == "active"
     )
     effective_active_bridges = max(active_registered_bridges, verified_routes_count)
 
@@ -1670,8 +1677,8 @@ def _fetch_chain_voting_power() -> Dict[str, float]:
     raw_values = {}
     for validator in result.get("validators", []):
         address = (
-            validator.get("address")
-            or validator.get("operator_address")
+            validator.get("operator_address")
+            or validator.get("address")
             or validator.get("account_address")
         )
         power = validator.get("voting_power", validator.get("power"))
@@ -1729,19 +1736,37 @@ def get_validator_stats():
         active_stake = sum(
             float(v.stake_amount or 0) for v in top_validators_rows if v.is_active
         )
-        tx_counts_by_sender = dict(
+        tx_counts_by_sender: Dict[str, int] = {}
+        for sender_addr, cnt in (
             session.query(Transaction.sender, func.count(Transaction.id))
             .filter(Transaction.sender.isnot(None))
             .group_by(Transaction.sender)
             .all()
-        )
-        alert_counts_by_sender = dict(
+        ):
+            key = str(sender_addr).strip().lower()
+            tx_counts_by_sender[key] = tx_counts_by_sender.get(key, 0) + int(cnt or 0)
+
+        alert_counts_by_sender: Dict[str, int] = {}
+        for sender_addr, cnt in (
             session.query(Transaction.sender, func.count(Alert.id))
             .join(Alert, Alert.transaction_id == Transaction.id)
             .filter(Transaction.sender.isnot(None))
             .group_by(Transaction.sender)
             .all()
-        )
+        ):
+            key = str(sender_addr).strip().lower()
+            alert_counts_by_sender[key] = alert_counts_by_sender.get(key, 0) + int(cnt or 0)
+
+        live_activity: Dict[str, Dict[str, Optional[int]]] = {}
+        if hasattr(qie_manager, "get_validator_onchain_activity"):
+            try:
+                live_activity = qie_manager.get_validator_onchain_activity(
+                    [v.address for v in top_validators_rows if v.address]
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Live validator activity lookup skipped: %s", exc)
+                live_activity = {}
+
         top_validators = []
         for v in top_validators_rows:
             stake = float(v.stake_amount or 0)
@@ -1758,8 +1783,24 @@ def get_validator_stats():
             voting_power_source = (
                 "rpc" if v.address.lower() in chain_voting_power else "db"
             )
-            tx_count = int(tx_counts_by_sender.get(v.address, 0) or 0)
-            alert_count = int(alert_counts_by_sender.get(v.address, 0) or 0)
+            derived = derive_validator_addresses(v.address)
+            lookup_addrs = {
+                a.lower()
+                for a in (v.address, derived.get("valoper"), derived.get("account"), derived.get("evm"))
+                if a
+            }
+            db_tx_count = sum(tx_counts_by_sender.get(a, 0) for a in lookup_addrs)
+            db_alert_count = sum(alert_counts_by_sender.get(a, 0) for a in lookup_addrs)
+            chain_stats = live_activity.get((v.address or "").lower(), {})
+            chain_tx_count = chain_stats.get("transactions")
+            chain_alert_count = chain_stats.get("alerts")
+
+            tx_count = (
+                max(db_tx_count, int(chain_tx_count))
+                if chain_tx_count is not None
+                else db_tx_count
+            )
+            alert_count = db_alert_count + (int(chain_alert_count) if chain_alert_count is not None else 0)
             top_validators.append({
                 "address": v.address,
                 "name": v.name,

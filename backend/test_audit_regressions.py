@@ -369,3 +369,283 @@ def test_ibc_batch_uses_indexed_results_and_retries_after_restart(context, tmp_p
         assert (day["tx_count"], day["total_volume"], day["bridge_volume"]) == (2, 16, 11)
         routes = {r["chain"]: r["settled_volume"] for r in app._compute_bridge_analytics(session)["bridge_routes"]}
         assert routes == {"IBC (channel-1)": 2, "IBC (channel-2)": 9, "IBC (channel-3)": 0}
+
+
+def test_live_bridge_discovery_and_liveness_probing(monkeypatch):
+    qie_bridge = "0x" + "11" * 20
+    paused_bridge = "0x" + "22" * 20
+    dead_bridge = "0x" + "33" * 20
+    oracle_contract = "0x" + "44" * 20
+
+    def fake_get(url, **kwargs):
+        if "/ibc/core/channel/v1/channels?" in url:
+            return SimpleNamespace(
+                ok=True,
+                json=lambda: {
+                    "channels": [
+                        {"channel_id": "channel-0", "port_id": "transfer", "state": "STATE_OPEN"},
+                        {"channel_id": "channel-1", "port_id": "transfer", "state": "STATE_CLOSED"},
+                    ]
+                },
+            )
+        if "/channel-0/ports/transfer/client_state" in url:
+            return SimpleNamespace(
+                ok=True,
+                json=lambda: {"identified_client_state": {"client_state": {"chain_id": "cosmoshub-4"}}},
+            )
+        if "/smart-contracts" in url:
+            return SimpleNamespace(
+                ok=True,
+                json=lambda: {
+                    "items": [
+                        {"address": {"hash": qie_bridge}, "name": "QIEBridge", "type": "contract"},
+                        {"address": {"hash": paused_bridge}, "name": "QIEStablecoinBridge", "type": "contract"},
+                        {"address": {"hash": oracle_contract}, "name": "SimplePushOracle", "type": "contract"},
+                    ]
+                },
+            )
+        return SimpleNamespace(ok=False, json=lambda: {})
+
+    def fake_evm_rpc(method, params=None, **kwargs):
+        if method == "eth_getCode":
+            addr = (params or [""])[0].lower()
+            return "0x" if addr == dead_bridge else "0x60806040"
+        if method == "eth_call":
+            target = ((params or [{}])[0] or {}).get("to", "").lower()
+            if target == paused_bridge:
+                return "0x" + "0" * 63 + "1"
+            return "0x" + "0" * 64
+        return None
+
+    monkeypatch.setattr("qie_node_manager.requests.get", fake_get)
+    manager = QIENodeManager(rpc_url="https://rpc.cosmos.directory/qie", evm_rpc_url="https://rpc1mainnet.qie.digital")
+    monkeypatch.setattr(manager, "evm_rpc_call", fake_evm_rpc)
+
+    res = manager.get_live_network_bridges(known_addresses=[dead_bridge])
+    assert res["ibc_checked"] is True
+    assert res["explorer_checked"] is True
+    assert res["evm_checked"] is True
+
+    by_addr = {item["address"]: item for item in res["bridges"]}
+    assert oracle_contract not in by_addr
+    assert by_addr["ibc:transfer:channel-0"] == {
+        "address": "ibc:transfer:channel-0",
+        "chain_name": "IBC (channel-0 -> cosmoshub-4)",
+        "status": "active",
+        "source": "ibc",
+    }
+    assert by_addr["ibc:transfer:channel-1"]["status"] == "inactive"
+    assert by_addr[qie_bridge]["status"] == "active"
+    assert by_addr[paused_bridge]["status"] == "paused"
+    assert by_addr[dead_bridge]["status"] == "inactive"
+
+
+def test_worker_live_bridge_sync_updates_offline_bridges_and_analytics(context):
+    from database.models import Bridge, BridgeStatus
+
+    app, db, _ = context
+    qie_bridge = "0x" + "aa" * 20
+    oracle_contract = "0x" + "bb" * 20
+
+    with db.get_session() as session:
+        session.add_all([
+            Bridge(address="bridge:qie:native-transfer", chain_name="QIE Native Transfer", status=BridgeStatus.ACTIVE),
+            Bridge(address=oracle_contract, chain_name="SimplePushOracle", status=BridgeStatus.ACTIVE),
+        ])
+
+    sync_payloads = [
+        {
+            "bridges": [
+                {"address": qie_bridge, "chain_name": "QIEBridge", "status": "active", "source": "evm"},
+                {"address": "ibc:transfer:channel-0", "chain_name": "IBC (channel-0 -> cosmoshub-4)", "status": "active", "source": "ibc"},
+            ],
+            "ibc_checked": True,
+            "explorer_checked": True,
+            "evm_checked": True,
+        },
+        {
+            "bridges": [
+                {"address": qie_bridge, "chain_name": "QIEBridge", "status": "paused", "source": "evm"},
+            ],
+            "ibc_checked": True,
+            "explorer_checked": True,
+            "evm_checked": True,
+        },
+        {
+            "bridges": [],
+            "ibc_checked": False,
+            "explorer_checked": False,
+            "evm_checked": False,
+        },
+    ]
+
+    node = SimpleNamespace(
+        is_public_qie_gateway=lambda: True,
+        get_live_network_bridges=Mock(side_effect=sync_payloads),
+    )
+    worker = IngestionWorker(node_manager=node, db_manager=db, anomaly_model=FixedScoreModel())
+
+    # 1. Initial sync cleans stale non-bridge rows and marks discovered live bridges active.
+    worker._sync_live_qie_bridges()
+    with db.get_session() as session:
+        rows = {b.address: b for b in session.query(Bridge).all()}
+        assert "bridge:qie:native-transfer" not in rows
+        assert oracle_contract not in rows
+        assert rows[qie_bridge].status == BridgeStatus.ACTIVE
+        assert rows["ibc:transfer:channel-0"].status == BridgeStatus.ACTIVE
+        analytics = app._compute_bridge_analytics(session)
+        assert analytics["active_bridges"] == 2
+
+    # 2. Next sync reflects paused EVM contract + closed/missing IBC channel immediately.
+    worker._sync_live_qie_bridges()
+    with db.get_session() as session:
+        rows = {b.address: b for b in session.query(Bridge).all()}
+        assert rows[qie_bridge].status == BridgeStatus.PAUSED
+        assert rows["ibc:transfer:channel-0"].status == BridgeStatus.INACTIVE
+        analytics = app._compute_bridge_analytics(session)
+        assert analytics["bridges_total"] == 2
+        assert analytics["active_bridges"] == 0
+
+    # 3. Network outage does not drop previously synced bridge registry.
+    worker._sync_live_qie_bridges()
+    with db.get_session() as session:
+        assert session.query(Bridge).count() == 2
+
+
+def test_bech32_derivation_and_live_validator_activity(monkeypatch):
+    from qie_node_manager import derive_validator_addresses
+
+    blackrock_valoper = "qievaloper1kqkhyzttq6xwqtlqf7zx377mxfg4rckrekkhvp"
+    derived = derive_validator_addresses(blackrock_valoper)
+    assert derived["valoper"] == blackrock_valoper
+    assert derived["evm"] == "0xb02d72096b068ce02fe04f8468fbdb325151e2c3"
+    assert derived["account"] and derived["account"].startswith("qie1")
+
+    # Dummy test strings fail Bech32 checksum cleanly with zero HTTP calls.
+    assert derive_validator_addresses("qie1valone") == {"valoper": None, "account": None, "evm": None}
+
+    manager = QIENodeManager(
+        rpc_url="https://rpc.cosmos.directory/qie",
+        evm_rpc_url="https://rpc1mainnet.qie.digital",
+    )
+
+    def fake_get(url, **kwargs):
+        if url.endswith("/validators"):
+            return SimpleNamespace(
+                ok=True,
+                raise_for_status=lambda: None,
+                json=lambda: {
+                    "result": {
+                        "block_height": "12317043",
+                        "total": "1",
+                        "validators": [
+                            {"address": "0C65329AA950A99B2481D62660D9131B4EC92C3B", "voting_power": "4999000"}
+                        ],
+                    }
+                },
+            )
+        if "validators.cosmos.directory" in url:
+            return SimpleNamespace(
+                ok=True,
+                json=lambda: {
+                    "validators": [
+                        {
+                            "operator_address": blackrock_valoper,
+                            "hex_address": "0C65329AA950A99B2481D62660D9131B4EC92C3B",
+                            "moniker": "Blackrock",
+                            "tokens": "4999000000000000000000000",
+                            "status": "BOND_STATUS_BONDED",
+                            "jailed": False,
+                            "missed_blocks_periods": [{"blocks": 100, "missed": 2}, {"blocks": 10000, "missed": 120}],
+                            "slashes": [{"validator_period": "5", "fraction": "0.0001"}],
+                        }
+                    ]
+                },
+            )
+        if f"/addresses/{derived['evm']}/counters" in url:
+            return SimpleNamespace(
+                ok=True,
+                json=lambda: {"transactions_count": "14", "token_transfers_count": "3", "validations_count": "1725300"},
+            )
+        return SimpleNamespace(ok=False, json=lambda: {})
+
+    monkeypatch.setattr("qie_node_manager.requests.get", fake_get)
+
+    vset = manager.get_validator_set()
+    assert vset["success"] is True
+    assert vset["validators"][0]["operator_address"] == blackrock_valoper
+
+    activity = manager.get_validator_onchain_activity([blackrock_valoper, "qie1valone"])
+    assert "qie1valone" not in activity
+    assert activity[blackrock_valoper]["transactions"] == 17
+    # 1 historical slash + 1 recent missed-blocks downtime warning
+    assert activity[blackrock_valoper]["alerts"] == 2
+
+
+def test_validator_stats_merges_live_transactions_alerts_and_rpc_power(context, monkeypatch):
+    from database.models import Alert, AlertType, SeverityLevel, TransactionStatus, Validator
+
+    app, db, headers = context
+    blackrock_valoper = "qievaloper1kqkhyzttq6xwqtlqf7zx377mxfg4rckrekkhvp"
+    evm_addr = "0xb02d72096b068ce02fe04f8468fbdb325151e2c3"
+
+    with db.get_session() as session:
+        session.add(
+            Validator(
+                address=blackrock_valoper,
+                name="Blackrock",
+                stake_amount=4999000.0,
+                uptime_percentage=98.8,
+                is_active=True,
+            )
+        )
+        tx = Transaction(
+            tx_hash="0xvaltx1",
+            source_chain="QIE",
+            destination_chain="QIE",
+            value=10.0,
+            sender=evm_addr,
+            receiver="0xdst",
+            timestamp=datetime(2026, 12, 2, 12, 0, 0),
+            status=TransactionStatus.CONFIRMED,
+            anomaly_score=70.0,
+            is_flagged=True,
+        )
+        session.add(tx)
+        session.flush()
+        session.add(
+            Alert(
+                transaction_id=tx.id,
+                alert_type=AlertType.ANOMALY,
+                severity=SeverityLevel.HIGH,
+                message="flagged evm tx",
+            )
+        )
+
+    monkeypatch.setattr(
+        app.qie_manager,
+        "get_validator_set",
+        lambda: {
+            "success": True,
+            "validators": [
+                {
+                    "address": "0C65329AA950A99B2481D62660D9131B4EC92C3B",
+                    "operator_address": blackrock_valoper,
+                    "voting_power": "4999000",
+                }
+            ],
+        },
+    )
+    monkeypatch.setattr(
+        app.qie_manager,
+        "get_validator_onchain_activity",
+        lambda _addrs: {blackrock_valoper: {"transactions": 19, "alerts": 2}},
+    )
+
+    resp = app.app.test_client().get("/api/v1/analytics/validator-stats", headers=headers)
+    assert resp.status_code == 200
+    top = resp.get_json()["data"]["top_validators"][0]
+    assert top["source"] == "rpc"
+    assert top["voting_power"] == 100.0
+    assert top["transactions"] == 19
+    assert top["alerts"] == 3  # 1 DB ML alert (matched via derived EVM sender) + 2 live on-chain validator alerts

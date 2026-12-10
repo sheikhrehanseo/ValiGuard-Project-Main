@@ -1,0 +1,876 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-03T03:27:00Z",
+  "title": "Design System: ValiGuard AI",
+  "extensions": {
+    "colorMeta": {
+      "harbour-cobalt": {
+        "role": "primary",
+        "displayName": "Harbour Cobalt",
+        "canonical": "oklch(48.8% 0.217 264)",
+        "tonalRamp": [
+          "oklch(15% 0.069 264)",
+          "oklch(26% 0.123 264)",
+          "oklch(38% 0.173 264)",
+          "oklch(50% 0.209 264)",
+          "oklch(62% 0.204 264)",
+          "oklch(74% 0.165 264)",
+          "oklch(85% 0.118 264)",
+          "oklch(95% 0.069 264)"
+        ]
+      },
+      "harbour-cobalt-deep": {
+        "role": "primary",
+        "displayName": "Harbour Cobalt Deep",
+        "canonical": "oklch(42.4% 0.181 266)",
+        "tonalRamp": [
+          "oklch(15% 0.058 266)",
+          "oklch(26% 0.102 266)",
+          "oklch(38% 0.144 266)",
+          "oklch(50% 0.174 266)",
+          "oklch(62% 0.17 266)",
+          "oklch(74% 0.137 266)",
+          "oklch(85% 0.099 266)",
+          "oklch(95% 0.058 266)"
+        ]
+      },
+      "harbour-cobalt-tint": {
+        "role": "primary",
+        "displayName": "Harbour Cobalt Tint",
+        "canonical": "oklch(97% 0.014 255)",
+        "tonalRamp": [
+          "oklch(15% 0.005 255)",
+          "oklch(26% 0.008 255)",
+          "oklch(38% 0.011 255)",
+          "oklch(50% 0.014 255)",
+          "oklch(62% 0.013 255)",
+          "oklch(74% 0.011 255)",
+          "oklch(85% 0.008 255)",
+          "oklch(95% 0.005 255)"
+        ]
+      },
+      "harbour-cobalt-border": {
+        "role": "primary",
+        "displayName": "Harbour Cobalt Border",
+        "canonical": "oklch(88.2% 0.057 254)",
+        "tonalRamp": [
+          "oklch(15% 0.018 254)",
+          "oklch(26% 0.032 254)",
+          "oklch(38% 0.045 254)",
+          "oklch(50% 0.055 254)",
+          "oklch(62% 0.054 254)",
+          "oklch(74% 0.043 254)",
+          "oklch(85% 0.031 254)",
+          "oklch(95% 0.018 254)"
+        ]
+      },
+      "radar-sky": {
+        "role": "primary",
+        "displayName": "Radar Sky",
+        "canonical": "oklch(69.9% 0.117 238)",
+        "tonalRamp": [
+          "oklch(15% 0.037 238)",
+          "oklch(26% 0.066 238)",
+          "oklch(38% 0.093 238)",
+          "oklch(50% 0.112 238)",
+          "oklch(62% 0.11 238)",
+          "oklch(74% 0.089 238)",
+          "oklch(85% 0.064 238)",
+          "oklch(95% 0.037 238)"
+        ]
+      },
+      "admiralty-navy": {
+        "role": "neutral",
+        "displayName": "Admiralty Navy",
+        "canonical": "oklch(21.8% 0.036 251)",
+        "tonalRamp": [
+          "oklch(15% 0.011 251)",
+          "oklch(26% 0.02 251)",
+          "oklch(38% 0.028 251)",
+          "oklch(50% 0.034 251)",
+          "oklch(62% 0.033 251)",
+          "oklch(74% 0.027 251)",
+          "oklch(85% 0.019 251)",
+          "oklch(95% 0.011 251)"
+        ]
+      },
+      "admiralty-surface": {
+        "role": "neutral",
+        "displayName": "Admiralty Surface",
+        "canonical": "oklch(26% 0.045 252)",
+        "tonalRamp": [
+          "oklch(15% 0.014 252)",
+          "oklch(26% 0.025 252)",
+          "oklch(38% 0.036 252)",
+          "oklch(50% 0.043 252)",
+          "oklch(62% 0.042 252)",
+          "oklch(74% 0.034 252)",
+          "oklch(85% 0.024 252)",
+          "oklch(95% 0.014 252)"
+        ]
+      },
+      "admiralty-hover": {
+        "role": "neutral",
+        "displayName": "Admiralty Hover",
+        "canonical": "oklch(30.4% 0.056 253)",
+        "tonalRamp": [
+          "oklch(15% 0.018 253)",
+          "oklch(26% 0.032 253)",
+          "oklch(38% 0.044 253)",
+          "oklch(50% 0.054 253)",
+          "oklch(62% 0.052 253)",
+          "oklch(74% 0.042 253)",
+          "oklch(85% 0.03 253)",
+          "oklch(95% 0.018 253)"
+        ]
+      },
+      "admiralty-active": {
+        "role": "neutral",
+        "displayName": "Admiralty Active",
+        "canonical": "oklch(32.7% 0.064 252)",
+        "tonalRamp": [
+          "oklch(15% 0.02 252)",
+          "oklch(26% 0.036 252)",
+          "oklch(38% 0.051 252)",
+          "oklch(50% 0.061 252)",
+          "oklch(62% 0.06 252)",
+          "oklch(74% 0.048 252)",
+          "oklch(85% 0.035 252)",
+          "oklch(95% 0.02 252)"
+        ]
+      },
+      "admiralty-border": {
+        "role": "neutral",
+        "displayName": "Admiralty Border",
+        "canonical": "oklch(36.4% 0.06 251)",
+        "tonalRamp": [
+          "oklch(15% 0.019 251)",
+          "oklch(26% 0.034 251)",
+          "oklch(38% 0.048 251)",
+          "oklch(50% 0.058 251)",
+          "oklch(62% 0.057 251)",
+          "oklch(74% 0.046 251)",
+          "oklch(85% 0.033 251)",
+          "oklch(95% 0.019 251)"
+        ]
+      },
+      "admiralty-border-active": {
+        "role": "neutral",
+        "displayName": "Admiralty Active Border",
+        "canonical": "oklch(43% 0.075 252)",
+        "tonalRamp": [
+          "oklch(15% 0.024 252)",
+          "oklch(26% 0.043 252)",
+          "oklch(38% 0.06 252)",
+          "oklch(50% 0.073 252)",
+          "oklch(62% 0.071 252)",
+          "oklch(74% 0.057 252)",
+          "oklch(85% 0.041 252)",
+          "oklch(95% 0.024 252)"
+        ]
+      },
+      "rail-ink": {
+        "role": "neutral",
+        "displayName": "Rail Primary Ink",
+        "canonical": "oklch(96.8% 0.007 248)",
+        "tonalRamp": [
+          "oklch(15% 0.002 248)",
+          "oklch(26% 0.004 248)",
+          "oklch(38% 0.005 248)",
+          "oklch(50% 0.007 248)",
+          "oklch(62% 0.006 248)",
+          "oklch(74% 0.005 248)",
+          "oklch(85% 0.004 248)",
+          "oklch(95% 0.002 248)"
+        ]
+      },
+      "rail-ink-secondary": {
+        "role": "neutral",
+        "displayName": "Rail Secondary Ink",
+        "canonical": "oklch(82.4% 0.03 253)",
+        "tonalRamp": [
+          "oklch(15% 0.01 253)",
+          "oklch(26% 0.017 253)",
+          "oklch(38% 0.024 253)",
+          "oklch(50% 0.029 253)",
+          "oklch(62% 0.028 253)",
+          "oklch(74% 0.023 253)",
+          "oklch(85% 0.016 253)",
+          "oklch(95% 0.01 253)"
+        ]
+      },
+      "rail-ink-muted": {
+        "role": "neutral",
+        "displayName": "Rail Muted Ink",
+        "canonical": "oklch(73.4% 0.047 249)",
+        "tonalRamp": [
+          "oklch(15% 0.015 249)",
+          "oklch(26% 0.027 249)",
+          "oklch(38% 0.037 249)",
+          "oklch(50% 0.045 249)",
+          "oklch(62% 0.044 249)",
+          "oklch(74% 0.036 249)",
+          "oklch(85% 0.026 249)",
+          "oklch(95% 0.015 249)"
+        ]
+      },
+      "salt-linen": {
+        "role": "neutral",
+        "displayName": "Salt-Linen Canvas",
+        "canonical": "oklch(97.5% 0.0028 128)",
+        "tonalRamp": [
+          "oklch(15% 0.0009 128)",
+          "oklch(26% 0.0016 128)",
+          "oklch(38% 0.0023 128)",
+          "oklch(50% 0.0027 128)",
+          "oklch(62% 0.0027 128)",
+          "oklch(74% 0.0022 128)",
+          "oklch(85% 0.0015 128)",
+          "oklch(95% 0.0009 128)"
+        ]
+      },
+      "ledger-white": {
+        "role": "neutral",
+        "displayName": "Ledger White",
+        "canonical": "oklch(100% 0 0)",
+        "tonalRamp": [
+          "oklch(15% 0 0)",
+          "oklch(26% 0 0)",
+          "oklch(38% 0 0)",
+          "oklch(50% 0 0)",
+          "oklch(62% 0 0)",
+          "oklch(74% 0 0)",
+          "oklch(85% 0 0)",
+          "oklch(95% 0 0)"
+        ]
+      },
+      "linen-inset": {
+        "role": "neutral",
+        "displayName": "Linen Inset",
+        "canonical": "oklch(95.7% 0.006 154)",
+        "tonalRamp": [
+          "oklch(15% 0.002 154)",
+          "oklch(26% 0.003 154)",
+          "oklch(38% 0.005 154)",
+          "oklch(50% 0.006 154)",
+          "oklch(62% 0.005 154)",
+          "oklch(74% 0.004 154)",
+          "oklch(85% 0.003 154)",
+          "oklch(95% 0.002 154)"
+        ]
+      },
+      "linen-hover": {
+        "role": "neutral",
+        "displayName": "Linen Hover",
+        "canonical": "oklch(96.7% 0.004 157)",
+        "tonalRamp": [
+          "oklch(15% 0.001 157)",
+          "oklch(26% 0.002 157)",
+          "oklch(38% 0.003 157)",
+          "oklch(50% 0.004 157)",
+          "oklch(62% 0.004 157)",
+          "oklch(74% 0.003 157)",
+          "oklch(85% 0.002 157)",
+          "oklch(95% 0.001 157)"
+        ]
+      },
+      "hairline-border": {
+        "role": "neutral",
+        "displayName": "Hairline Border",
+        "canonical": "oklch(87.4% 0.012 162)",
+        "tonalRamp": [
+          "oklch(15% 0.004 162)",
+          "oklch(26% 0.007 162)",
+          "oklch(38% 0.009 162)",
+          "oklch(50% 0.011 162)",
+          "oklch(62% 0.011 162)",
+          "oklch(74% 0.009 162)",
+          "oklch(85% 0.006 162)",
+          "oklch(95% 0.004 162)"
+        ]
+      },
+      "hairline-subtle": {
+        "role": "neutral",
+        "displayName": "Subtle Hairline",
+        "canonical": "oklch(92.6% 0.007 160)",
+        "tonalRamp": [
+          "oklch(15% 0.002 160)",
+          "oklch(26% 0.004 160)",
+          "oklch(38% 0.005 160)",
+          "oklch(50% 0.006 160)",
+          "oklch(62% 0.006 160)",
+          "oklch(74% 0.005 160)",
+          "oklch(85% 0.004 160)",
+          "oklch(95% 0.002 160)"
+        ]
+      },
+      "border-strong": {
+        "role": "neutral",
+        "displayName": "Strong Control Border",
+        "canonical": "oklch(78.2% 0.018 165)",
+        "tonalRamp": [
+          "oklch(15% 0.006 165)",
+          "oklch(26% 0.01 165)",
+          "oklch(38% 0.015 165)",
+          "oklch(50% 0.018 165)",
+          "oklch(62% 0.017 165)",
+          "oklch(74% 0.014 165)",
+          "oklch(85% 0.01 165)",
+          "oklch(95% 0.006 165)"
+        ]
+      },
+      "ink-primary": {
+        "role": "neutral",
+        "displayName": "Primary Ink",
+        "canonical": "oklch(20.2% 0.026 254)",
+        "tonalRamp": [
+          "oklch(15% 0.008 254)",
+          "oklch(26% 0.015 254)",
+          "oklch(38% 0.021 254)",
+          "oklch(50% 0.025 254)",
+          "oklch(62% 0.024 254)",
+          "oklch(74% 0.02 254)",
+          "oklch(85% 0.014 254)",
+          "oklch(95% 0.008 254)"
+        ]
+      },
+      "ink-secondary": {
+        "role": "neutral",
+        "displayName": "Secondary Ink",
+        "canonical": "oklch(40.6% 0.035 250)",
+        "tonalRamp": [
+          "oklch(15% 0.011 250)",
+          "oklch(26% 0.02 250)",
+          "oklch(38% 0.028 250)",
+          "oklch(50% 0.034 250)",
+          "oklch(62% 0.033 250)",
+          "oklch(74% 0.027 250)",
+          "oklch(85% 0.019 250)",
+          "oklch(95% 0.011 250)"
+        ]
+      },
+      "ink-muted": {
+        "role": "neutral",
+        "displayName": "Muted Ink",
+        "canonical": "oklch(48.8% 0.034 249)",
+        "tonalRamp": [
+          "oklch(15% 0.011 249)",
+          "oklch(26% 0.019 249)",
+          "oklch(38% 0.027 249)",
+          "oklch(50% 0.033 249)",
+          "oklch(62% 0.032 249)",
+          "oklch(74% 0.026 249)",
+          "oklch(85% 0.019 249)",
+          "oklch(95% 0.011 249)"
+        ]
+      },
+      "normal-teal": {
+        "role": "semantic",
+        "displayName": "Normal Teal",
+        "canonical": "oklch(51.1% 0.086 186)",
+        "tonalRamp": [
+          "oklch(15% 0.028 186)",
+          "oklch(26% 0.049 186)",
+          "oklch(38% 0.068 186)",
+          "oklch(50% 0.083 186)",
+          "oklch(62% 0.081 186)",
+          "oklch(74% 0.065 186)",
+          "oklch(85% 0.047 186)",
+          "oklch(95% 0.028 186)"
+        ]
+      },
+      "normal-bg": {
+        "role": "semantic",
+        "displayName": "Normal Teal Tint",
+        "canonical": "oklch(98% 0.019 173)",
+        "tonalRamp": [
+          "oklch(15% 0.006 173)",
+          "oklch(26% 0.011 173)",
+          "oklch(38% 0.015 173)",
+          "oklch(50% 0.019 173)",
+          "oklch(62% 0.018 173)",
+          "oklch(74% 0.015 173)",
+          "oklch(85% 0.011 173)",
+          "oklch(95% 0.006 173)"
+        ]
+      },
+      "normal-border": {
+        "role": "semantic",
+        "displayName": "Normal Teal Border",
+        "canonical": "oklch(85.2% 0.076 175)",
+        "tonalRamp": [
+          "oklch(15% 0.024 175)",
+          "oklch(26% 0.043 175)",
+          "oklch(38% 0.06 175)",
+          "oklch(50% 0.073 175)",
+          "oklch(62% 0.071 175)",
+          "oklch(74% 0.058 175)",
+          "oklch(85% 0.041 175)",
+          "oklch(95% 0.024 175)"
+        ]
+      },
+      "warning-brass": {
+        "role": "semantic",
+        "displayName": "Warning Brass",
+        "canonical": "oklch(47.3% 0.125 46)",
+        "tonalRamp": [
+          "oklch(15% 0.04 46)",
+          "oklch(26% 0.071 46)",
+          "oklch(38% 0.099 46)",
+          "oklch(50% 0.12 46)",
+          "oklch(62% 0.117 46)",
+          "oklch(74% 0.095 46)",
+          "oklch(85% 0.068 46)",
+          "oklch(95% 0.04 46)"
+        ]
+      },
+      "warning-bg": {
+        "role": "semantic",
+        "displayName": "Warning Brass Tint",
+        "canonical": "oklch(98.7% 0.021 95)",
+        "tonalRamp": [
+          "oklch(15% 0.007 95)",
+          "oklch(26% 0.012 95)",
+          "oklch(38% 0.017 95)",
+          "oklch(50% 0.021 95)",
+          "oklch(62% 0.02 95)",
+          "oklch(74% 0.016 95)",
+          "oklch(85% 0.012 95)",
+          "oklch(95% 0.007 95)"
+        ]
+      },
+      "warning-border": {
+        "role": "semantic",
+        "displayName": "Warning Brass Border",
+        "canonical": "oklch(86.7% 0.108 87)",
+        "tonalRamp": [
+          "oklch(15% 0.034 87)",
+          "oklch(26% 0.061 87)",
+          "oklch(38% 0.086 87)",
+          "oklch(50% 0.104 87)",
+          "oklch(62% 0.101 87)",
+          "oklch(74% 0.082 87)",
+          "oklch(85% 0.059 87)",
+          "oklch(95% 0.034 87)"
+        ]
+      },
+      "high-rust": {
+        "role": "semantic",
+        "displayName": "High Rust",
+        "canonical": "oklch(47% 0.143 37)",
+        "tonalRamp": [
+          "oklch(15% 0.046 37)",
+          "oklch(26% 0.081 37)",
+          "oklch(38% 0.114 37)",
+          "oklch(50% 0.138 37)",
+          "oklch(62% 0.135 37)",
+          "oklch(74% 0.109 37)",
+          "oklch(85% 0.078 37)",
+          "oklch(95% 0.046 37)"
+        ]
+      },
+      "high-bg": {
+        "role": "semantic",
+        "displayName": "High Rust Tint",
+        "canonical": "oklch(97.8% 0.014 64)",
+        "tonalRamp": [
+          "oklch(15% 0.005 64)",
+          "oklch(26% 0.008 64)",
+          "oklch(38% 0.011 64)",
+          "oklch(50% 0.014 64)",
+          "oklch(62% 0.014 64)",
+          "oklch(74% 0.011 64)",
+          "oklch(85% 0.008 64)",
+          "oklch(95% 0.005 64)"
+        ]
+      },
+      "high-border": {
+        "role": "semantic",
+        "displayName": "High Rust Border",
+        "canonical": "oklch(81.9% 0.091 56)",
+        "tonalRamp": [
+          "oklch(15% 0.029 56)",
+          "oklch(26% 0.052 56)",
+          "oklch(38% 0.072 56)",
+          "oklch(50% 0.088 56)",
+          "oklch(62% 0.086 56)",
+          "oklch(74% 0.069 56)",
+          "oklch(85% 0.05 56)",
+          "oklch(95% 0.029 56)"
+        ]
+      },
+      "critical-crimson": {
+        "role": "semantic",
+        "displayName": "Critical Crimson",
+        "canonical": "oklch(44.4% 0.161 27)",
+        "tonalRamp": [
+          "oklch(15% 0.052 27)",
+          "oklch(26% 0.091 27)",
+          "oklch(38% 0.128 27)",
+          "oklch(50% 0.155 27)",
+          "oklch(62% 0.152 27)",
+          "oklch(74% 0.123 27)",
+          "oklch(85% 0.088 27)",
+          "oklch(95% 0.052 27)"
+        ]
+      },
+      "critical-bg": {
+        "role": "semantic",
+        "displayName": "Critical Crimson Tint",
+        "canonical": "oklch(97.1% 0.013 17)",
+        "tonalRamp": [
+          "oklch(15% 0.004 17)",
+          "oklch(26% 0.007 17)",
+          "oklch(38% 0.01 17)",
+          "oklch(50% 0.012 17)",
+          "oklch(62% 0.012 17)",
+          "oklch(74% 0.01 17)",
+          "oklch(85% 0.007 17)",
+          "oklch(95% 0.004 17)"
+        ]
+      },
+      "critical-border": {
+        "role": "semantic",
+        "displayName": "Critical Crimson Border",
+        "canonical": "oklch(81.2% 0.084 19)",
+        "tonalRamp": [
+          "oklch(15% 0.027 19)",
+          "oklch(26% 0.047 19)",
+          "oklch(38% 0.067 19)",
+          "oklch(50% 0.081 19)",
+          "oklch(62% 0.079 19)",
+          "oklch(74% 0.064 19)",
+          "oklch(85% 0.046 19)",
+          "oklch(95% 0.027 19)"
+        ]
+      },
+      "unscored-slate": {
+        "role": "semantic",
+        "displayName": "Unscored Slate",
+        "canonical": "oklch(37.2% 0.039 257)",
+        "tonalRamp": [
+          "oklch(15% 0.013 257)",
+          "oklch(26% 0.022 257)",
+          "oklch(38% 0.031 257)",
+          "oklch(50% 0.038 257)",
+          "oklch(62% 0.037 257)",
+          "oklch(74% 0.03 257)",
+          "oklch(85% 0.021 257)",
+          "oklch(95% 0.013 257)"
+        ]
+      },
+      "unscored-bg": {
+        "role": "semantic",
+        "displayName": "Unscored Slate Tint",
+        "canonical": "oklch(96.8% 0.007 248)",
+        "tonalRamp": [
+          "oklch(15% 0.002 248)",
+          "oklch(26% 0.004 248)",
+          "oklch(38% 0.005 248)",
+          "oklch(50% 0.007 248)",
+          "oklch(62% 0.006 248)",
+          "oklch(74% 0.005 248)",
+          "oklch(85% 0.004 248)",
+          "oklch(95% 0.002 248)"
+        ]
+      },
+      "unscored-border": {
+        "role": "semantic",
+        "displayName": "Unscored Slate Border",
+        "canonical": "oklch(86.9% 0.02 253)",
+        "tonalRamp": [
+          "oklch(15% 0.006 253)",
+          "oklch(26% 0.011 253)",
+          "oklch(38% 0.016 253)",
+          "oklch(50% 0.019 253)",
+          "oklch(62% 0.019 253)",
+          "oklch(74% 0.015 253)",
+          "oklch(85% 0.011 253)",
+          "oklch(95% 0.006 253)"
+        ]
+      },
+      "dot-normal": {
+        "role": "semantic",
+        "displayName": "Live Normal Dot",
+        "canonical": "oklch(69.6% 0.149 162)",
+        "tonalRamp": [
+          "oklch(15% 0.048 162)",
+          "oklch(26% 0.084 162)",
+          "oklch(38% 0.118 162)",
+          "oklch(50% 0.144 162)",
+          "oklch(62% 0.14 162)",
+          "oklch(74% 0.113 162)",
+          "oklch(85% 0.081 162)",
+          "oklch(95% 0.048 162)"
+        ]
+      },
+      "dot-warning": {
+        "role": "semantic",
+        "displayName": "Live Warning Dot",
+        "canonical": "oklch(76.9% 0.165 70)",
+        "tonalRamp": [
+          "oklch(15% 0.053 70)",
+          "oklch(26% 0.093 70)",
+          "oklch(38% 0.131 70)",
+          "oklch(50% 0.159 70)",
+          "oklch(62% 0.155 70)",
+          "oklch(74% 0.125 70)",
+          "oklch(85% 0.09 70)",
+          "oklch(95% 0.053 70)"
+        ]
+      },
+      "dot-critical": {
+        "role": "semantic",
+        "displayName": "Live Critical Dot",
+        "canonical": "oklch(63.7% 0.208 25)",
+        "tonalRamp": [
+          "oklch(15% 0.067 25)",
+          "oklch(26% 0.118 25)",
+          "oklch(38% 0.165 25)",
+          "oklch(50% 0.2 25)",
+          "oklch(62% 0.196 25)",
+          "oklch(74% 0.158 25)",
+          "oklch(85% 0.113 25)",
+          "oklch(95% 0.067 25)"
+        ]
+      },
+      "dot-muted": {
+        "role": "semantic",
+        "displayName": "Live Unknown Dot",
+        "canonical": "oklch(71.1% 0.035 257)",
+        "tonalRamp": [
+          "oklch(15% 0.011 257)",
+          "oklch(26% 0.02 257)",
+          "oklch(38% 0.028 257)",
+          "oklch(50% 0.034 257)",
+          "oklch(62% 0.033 257)",
+          "oklch(74% 0.027 257)",
+          "oklch(85% 0.019 257)",
+          "oklch(95% 0.011 257)"
+        ]
+      },
+      "rail-alert-badge": {
+        "role": "semantic",
+        "displayName": "Rail Alert Counter",
+        "canonical": "oklch(50.5% 0.19 28)",
+        "tonalRamp": [
+          "oklch(15% 0.061 28)",
+          "oklch(26% 0.108 28)",
+          "oklch(38% 0.151 28)",
+          "oklch(50% 0.183 28)",
+          "oklch(62% 0.179 28)",
+          "oklch(74% 0.145 28)",
+          "oklch(85% 0.104 28)",
+          "oklch(95% 0.061 28)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display KPI",
+        "purpose": "Primary numeric KPI values in the Registry Status Ledger."
+      },
+      "headline": {
+        "displayName": "Workspace Headline",
+        "purpose": "Page titles, risk distribution aggregate total, and 7-day traffic summary figure."
+      },
+      "title": {
+        "displayName": "Panel Title",
+        "purpose": "Registry panel headings, QIE news item titles, and empty-state titles."
+      },
+      "body": {
+        "displayName": "Operational Body",
+        "purpose": "Plain-English anomaly narratives, rail navigation items, and page descriptions."
+      },
+      "label": {
+        "displayName": "Ledger Label",
+        "purpose": "Table column headers, form field labels, subtitles, and semantic status pills."
+      },
+      "mono": {
+        "displayName": "Protocol Monospace",
+        "purpose": "Tabular transaction hashes, wallet/validator addresses, block heights, QIE balances, latencies, and chart axis ticks."
+      }
+    },
+    "shadows": [
+      {
+        "name": "tab-active",
+        "value": "0 1px 2px rgba(14, 23, 34, 0.08)",
+        "purpose": "Subtle lift on the active segmented metric button inside the recessed tab track."
+      },
+      {
+        "name": "toast-float",
+        "value": "0 10px 26px rgba(14, 23, 34, 0.16)",
+        "purpose": "Separates live Socket.IO alert toast notifications from the workspace ledger."
+      },
+      {
+        "name": "dialog-modal",
+        "value": "0 18px 40px rgba(14, 23, 34, 0.22)",
+        "purpose": "Grounds the modal QIE news reader dialog above the 55% Admiralty Navy backdrop."
+      }
+    ],
+    "motion": [
+      {
+        "name": "interactive-transition",
+        "value": "140ms ease",
+        "purpose": "Default transition across buttons, links, inputs, selects, and textareas for color, background, border, and shadow."
+      },
+      {
+        "name": "toast-entrance",
+        "value": "180ms cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "Framer Motion entrance and exit curve on live alert toast cards."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "0.01ms",
+        "purpose": "Global animation and transition collapse under prefers-reduced-motion: reduce."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "compact-shell",
+        "value": "1150px"
+      },
+      {
+        "name": "tablet",
+        "value": "980px"
+      },
+      {
+        "name": "mobile",
+        "value": "767px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Action Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Harbour Cobalt action trigger for wallet authentication, alert filter submission, and support copy.",
+      "html": "<button type=\"button\" class=\"ds-btn-primary\"><svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1\"/><path d=\"M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4\"/></svg><span>Connect wallet</span></button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--action, #1d4ed8); background: var(--action, #1d4ed8); color: var(--action-ink, #ffffff); font-family: \"Public Sans Variable\", \"Segoe UI\", system-ui, sans-serif; font-size: 0.8125rem; font-weight: 600; white-space: nowrap; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease; } .ds-btn-primary:hover { background: var(--action-hover, #1e40af); border-color: var(--action-hover, #1e40af); } .ds-btn-primary:focus-visible { outline: 2px solid var(--action, #1d4ed8); outline-offset: 2px; }"
+    },
+    {
+      "name": "Secondary & Resolve Buttons",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Secondary filter reset and inline operator alert resolution triggers.",
+      "html": "<div class=\"ds-btn-row\"><button type=\"button\" class=\"ds-btn-secondary\">Reset</button><button type=\"button\" class=\"ds-btn-resolve\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M21.801 10A10 10 0 1 1 17 3.335\"/><path d=\"m9 11 3 3L22 4\"/></svg><span>Resolve</span></button></div>",
+      "css": ".ds-btn-row { display: inline-flex; align-items: center; gap: 8px; } .ds-btn-secondary { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border-strong, #aebcb5); background: var(--surface, #ffffff); color: var(--ink-secondary, #3b4b5c); font-family: \"Public Sans Variable\", \"Segoe UI\", system-ui, sans-serif; font-size: 0.8125rem; font-weight: 600; cursor: pointer; transition: background-color 140ms ease, color 140ms ease; } .ds-btn-secondary:hover { background: var(--surface-inset, #eef2ef); color: var(--ink, #0e1722); } .ds-btn-resolve { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 5px; border: 1px solid var(--normal-border, #99dfcb); background: var(--normal-bg, #ecfdf7); color: var(--normal, #0f766e); font-family: \"Public Sans Variable\", \"Segoe UI\", system-ui, sans-serif; font-size: 0.75rem; font-weight: 600; cursor: pointer; transition: background-color 140ms ease; } .ds-btn-resolve:hover { background: #d7f7eb; } .ds-btn-secondary:focus-visible, .ds-btn-resolve:focus-visible { outline: 2px solid var(--action, #1d4ed8); outline-offset: 2px; }"
+    },
+    {
+      "name": "Registry Status Ledger",
+      "kind": "card",
+      "refersTo": "card-panel",
+      "description": "4-column hairline-divided KPI ledger displaying top-level bridge, anomaly, risk-share, and model metrics.",
+      "html": "<dl class=\"ds-ledger-strip\"><div class=\"ds-ledger-cell\"><dt>Active bridges</dt><dd>4</dd><p>Verified corridors</p></div><div class=\"ds-ledger-cell\"><dt>Open anomalies (24h)</dt><dd>2</dd><p>Medium to critical · unresolved</p></div><div class=\"ds-ledger-cell\"><dt>Low-risk share</dt><dd>98.5<small>%</small></dd><p>Scored today · UTC</p></div><div class=\"ds-ledger-cell\"><dt>Model accuracy</dt><dd>95.12<small>%</small></dd><p>Validation benchmark</p></div></dl>",
+      "css": ".ds-ledger-strip { margin: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); background: var(--surface, #ffffff); border: 1px solid var(--border, #cfd8d3); border-radius: 6px; font-family: \"Public Sans Variable\", \"Segoe UI\", system-ui, sans-serif; font-variant-numeric: tabular-nums; } .ds-ledger-cell { padding: 16px 20px; border-left: 1px solid var(--border-subtle, #e3e8e5); } .ds-ledger-cell:first-child { border-left: 0; } .ds-ledger-cell dt { font-size: 0.8125rem; font-weight: 500; color: var(--ink-secondary, #3b4b5c); } .ds-ledger-cell dd { margin: 6px 0 4px; font-size: 1.75rem; line-height: 1.15; letter-spacing: -0.02em; font-weight: 600; color: var(--ink, #0e1722); } .ds-ledger-cell dd small { font-size: 0.58em; font-weight: 500; color: var(--ink-muted, #516273); margin-left: 2px; } .ds-ledger-cell p { margin: 0; font-size: 0.75rem; color: var(--ink-muted, #516273); }"
+    },
+    {
+      "name": "Severity & Classification Pills",
+      "kind": "chip",
+      "refersTo": "pill-status",
+      "description": "Semantic risk severity tiers, unscored fallback pill, and verified bridge classification badge.",
+      "html": "<div class=\"ds-pill-set\"><span class=\"ds-pill ds-pill-normal\"><svg width=\"12\" height=\"12\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M21.801 10A10 10 0 1 1 17 3.335\"/><path d=\"m9 11 3 3L22 4\"/></svg>Normal</span><span class=\"ds-pill ds-pill-medium\"><svg width=\"12\" height=\"12\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2\"/></svg>Medium</span><span class=\"ds-pill ds-pill-high\"><svg width=\"12\" height=\"12\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3\"/><path d=\"M12 9v4\"/><path d=\"M12 17h.01\"/></svg>High</span><span class=\"ds-pill ds-pill-critical\"><svg width=\"12\" height=\"12\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3\"/><path d=\"M12 9v4\"/><path d=\"M12 17h.01\"/></svg>Critical</span><span class=\"ds-pill ds-pill-unscored\">Unscored</span><span class=\"ds-pill ds-pill-verified\">Verified bridge</span></div>",
+      "css": ".ds-pill-set { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; } .ds-pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 4px; font-family: \"Public Sans Variable\", \"Segoe UI\", system-ui, sans-serif; font-size: 0.75rem; font-weight: 600; line-height: 1.4; border: 1px solid transparent; white-space: nowrap; } .ds-pill-normal { background: var(--normal-bg, #ecfdf7); border-color: var(--normal-border, #99dfcb); color: var(--normal, #0f766e); } .ds-pill-medium { background: var(--warning-bg, #fffbeb); border-color: var(--warning-border, #f2cf7e); color: var(--warning, #92400e); } .ds-pill-high { background: var(--high-bg, #fff6ee); border-color: var(--high-border, #f2b58a); color: var(--high, #9a3412); } .ds-pill-critical { background: var(--critical-bg, #fef2f2); border-color: var(--critical-border, #f3acac); color: var(--critical, #991b1b); } .ds-pill-unscored { background: var(--unscored-bg, #f1f5f9); border-color: var(--unscored-border, #cbd5e1); color: var(--unscored, #334155); } .ds-pill-verified { background: var(--action-tint, #eff6ff); border-color: #bfdbfe; color: var(--action-hover, #1e40af); }"
+    },
+    {
+      "name": "Transaction Hash Filter Input",
+      "kind": "input",
+      "refersTo": "input-field",
+      "description": "Labelled search field with leading vector icon and monospace hex placeholder.",
+      "html": "<div class=\"ds-field-group\"><label for=\"ds-alert-hash\">Transaction hash</label><div class=\"ds-search-wrap\"><svg class=\"ds-search-icon\" width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m21 21-4.34-4.34\"/><circle cx=\"11\" cy=\"11\" r=\"8\"/></svg><input id=\"ds-alert-hash\" type=\"text\" placeholder=\"0x...\" /></div></div>",
+      "css": ".ds-field-group { display: flex; flex-direction: column; gap: 5px; max-width: 260px; font-family: \"Public Sans Variable\", \"Segoe UI\", system-ui, sans-serif; } .ds-field-group label { font-size: 0.75rem; font-weight: 600; color: var(--ink-secondary, #3b4b5c); } .ds-search-wrap { position: relative; } .ds-search-icon { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--ink-muted, #516273); pointer-events: none; } .ds-field-group input { width: 100%; min-height: 36px; padding: 7px 10px 7px 30px; border-radius: 6px; border: 1px solid var(--border-strong, #aebcb5); background: var(--surface, #ffffff); color: var(--ink, #0e1722); font-family: \"JetBrains Mono Variable\", Consolas, ui-monospace, monospace; font-size: 0.8125rem; transition: border-color 140ms ease; } .ds-field-group input::placeholder { color: var(--ink-muted, #516273); } .ds-field-group input:focus-visible { outline: 2px solid var(--action, #1d4ed8); outline-offset: 2px; }"
+    },
+    {
+      "name": "Admiralty Rail Navigation",
+      "kind": "nav",
+      "refersTo": "nav-item-active",
+      "description": "Left Admiralty Navy navigation group showing default, active, and alert-counter items.",
+      "html": "<nav class=\"ds-rail\" aria-label=\"Monitoring\"><p class=\"ds-rail-label\">Monitoring</p><button type=\"button\" class=\"ds-nav-item\" aria-current=\"page\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2\"/></svg><span>Overview</span></button><button type=\"button\" class=\"ds-nav-item\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 3 4 7l4 4\"/><path d=\"M4 7h16\"/><path d=\"m16 21 4-4-4-4\"/><path d=\"M20 17H4\"/></svg><span>Transactions</span></button><button type=\"button\" class=\"ds-nav-item\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M10.268 21a2 2 0 0 0 3.464 0\"/><path d=\"M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326\"/></svg><span>Alerts</span><span class=\"ds-rail-badge\">2</span></button></nav>",
+      "css": ".ds-rail { width: 240px; padding: 14px; background: var(--rail-bg, #0d1b2a); border-radius: 6px; display: flex; flex-direction: column; gap: 3px; font-family: \"Public Sans Variable\", \"Segoe UI\", system-ui, sans-serif; } .ds-rail-label { margin: 0 10px 6px; font-size: 0.75rem; font-weight: 600; color: var(--rail-muted, #93acc6); } .ds-nav-item { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 6px 10px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--rail-secondary, #b8c7d9); font-size: 0.875rem; font-weight: 500; text-align: left; cursor: pointer; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; } .ds-nav-item:hover { background: var(--rail-hover, #19304a); color: var(--rail-ink, #f1f5f9); } .ds-nav-item[aria-current=\"page\"] { background: var(--rail-active, #1a3654); border-color: #2f5278; color: #ffffff; } .ds-nav-item[aria-current=\"page\"] svg { color: var(--rail-accent, #4ea8de); } .ds-nav-item:focus-visible { outline: 2px solid var(--rail-accent, #4ea8de); outline-offset: 2px; } .ds-rail-badge { margin-left: auto; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; background: #b91c1c; color: #ffffff; font-family: \"JetBrains Mono Variable\", Consolas, ui-monospace, monospace; font-size: 0.75rem; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; }"
+    },
+    {
+      "name": "Active Anomaly Triage Row",
+      "kind": "custom",
+      "refersTo": "card-panel",
+      "description": "Signature triage list item pairing plain-English trigger narrative with inline disclosure and resolve controls.",
+      "html": "<div class=\"ds-triage-row\"><div class=\"ds-triage-main\"><div class=\"ds-triage-top\"><span class=\"ds-triage-pill\"><svg width=\"12\" height=\"12\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3\"/><path d=\"M12 9v4\"/><path d=\"M12 17h.01\"/></svg>Critical</span><span class=\"ds-triage-meta\">2m ago</span><span class=\"ds-triage-mono\">0x9f8e7d6c5b...</span></div><p class=\"ds-triage-reason\">12.4x higher transfer value than the recent network baseline · Executed during early-morning off-peak hours (UTC)</p><div class=\"ds-triage-metrics\"><span>Score: <strong class=\"ds-triage-mono\">92.4</strong></span><span>Confidence: <strong class=\"ds-triage-mono\">96%</strong></span></div></div><div class=\"ds-triage-actions\"><button type=\"button\" class=\"ds-disclosure-btn\"><span>Details</span><svg width=\"13\" height=\"13\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m6 9 6 6 6-6\"/></svg></button><button type=\"button\" class=\"ds-resolve-btn\">Resolve</button></div></div>",
+      "css": ".ds-triage-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 14px 20px; background: var(--surface, #ffffff); border: 1px solid var(--border, #cfd8d3); border-radius: 6px; font-family: \"Public Sans Variable\", \"Segoe UI\", system-ui, sans-serif; font-variant-numeric: tabular-nums; } .ds-triage-main { min-width: 0; flex: 1; } .ds-triage-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; } .ds-triage-pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 4px; background: var(--critical-bg, #fef2f2); border: 1px solid var(--critical-border, #f3acac); color: var(--critical, #991b1b); font-size: 0.75rem; font-weight: 600; } .ds-triage-meta { font-size: 0.75rem; color: var(--ink-muted, #516273); } .ds-triage-mono { font-family: \"JetBrains Mono Variable\", Consolas, ui-monospace, monospace; font-size: 0.75rem; color: var(--ink-muted, #516273); font-weight: 500; } .ds-triage-reason { margin: 6px 0 0; font-size: 0.875rem; font-weight: 500; color: var(--ink, #0e1722); } .ds-triage-metrics { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 12px; font-size: 0.75rem; color: var(--ink-secondary, #3b4b5c); } .ds-triage-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; } .ds-disclosure-btn { display: inline-flex; align-items: center; gap: 4px; padding: 6px 10px; border-radius: 5px; background: var(--surface, #ffffff); border: 1px solid var(--border-strong, #aebcb5); color: var(--ink-secondary, #3b4b5c); font-size: 0.75rem; font-weight: 600; cursor: pointer; } .ds-disclosure-btn:hover { background: var(--surface-inset, #eef2ef); color: var(--ink, #0e1722); } .ds-resolve-btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 5px; background: var(--normal-bg, #ecfdf7); border: 1px solid var(--normal-border, #99dfcb); color: var(--normal, #0f766e); font-size: 0.75rem; font-weight: 600; cursor: pointer; } .ds-resolve-btn:hover { background: #d7f7eb; } .ds-disclosure-btn:focus-visible, .ds-resolve-btn:focus-visible { outline: 2px solid var(--action, #1d4ed8); outline-offset: 2px; }"
+    },
+    {
+      "name": "Cross-Chain Corridor Dispatch Row",
+      "kind": "custom",
+      "refersTo": "card-panel",
+      "description": "Signature bridge watchband row tracking origin-to-QIE classification, settled liquidity track, and flagged anomaly shortcut.",
+      "html": "<div class=\"ds-corridor-row\"><div class=\"ds-corridor-origin\"><strong>Ethereum</strong><svg width=\"13\" height=\"13\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M5 12h14\"/><path d=\"m12 5 7 7-7 7\"/></svg><span class=\"ds-corridor-mono\">QIE</span></div><span class=\"ds-corridor-verified\">Verified bridge</span><span class=\"ds-corridor-mono\">620 txs</span><div class=\"ds-settlement\"><span class=\"ds-corridor-mono\">138,400 / 145,200.5 QIE</span><div class=\"ds-settlement-track\" aria-hidden=\"true\"><span style=\"width: 95%\"></span></div></div><button type=\"button\" class=\"ds-flag-btn\"><svg width=\"13\" height=\"13\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z\"/><path d=\"M12 8v4\"/><path d=\"M12 16h.01\"/></svg><span>1 flagged</span></button><span class=\"ds-corridor-active\">Active</span></div>",
+      "css": ".ds-corridor-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 16px; background: var(--surface, #ffffff); border: 1px solid var(--border, #cfd8d3); border-radius: 6px; font-family: \"Public Sans Variable\", \"Segoe UI\", system-ui, sans-serif; font-size: 0.8125rem; color: var(--ink, #0e1722); font-variant-numeric: tabular-nums; } .ds-corridor-row:hover { background: var(--surface-hover, #f2f5f3); } .ds-corridor-origin { display: inline-flex; align-items: center; gap: 6px; } .ds-corridor-mono { font-family: \"JetBrains Mono Variable\", Consolas, ui-monospace, monospace; font-size: 0.75rem; } .ds-corridor-verified { display: inline-flex; padding: 2px 8px; border-radius: 4px; background: var(--action-tint, #eff6ff); border: 1px solid #bfdbfe; color: var(--action-hover, #1e40af); font-size: 0.75rem; font-weight: 600; } .ds-settlement { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 5px; min-width: 148px; } .ds-settlement-track { width: 100%; height: 4px; background: #e2e8f0; border-radius: 999px; overflow: hidden; } .ds-settlement-track span { display: block; height: 100%; background: var(--action, #1d4ed8); } .ds-flag-btn { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 4px; background: var(--high-bg, #fff6ee); border: 1px solid var(--high-border, #f2b58a); color: var(--high, #9a3412); font-size: 0.75rem; font-weight: 600; cursor: pointer; } .ds-flag-btn:hover { background: #fde8d7; } .ds-flag-btn:focus-visible { outline: 2px solid var(--action, #1d4ed8); outline-offset: 2px; } .ds-corridor-active { display: inline-flex; padding: 2px 8px; border-radius: 4px; background: var(--normal-bg, #ecfdf7); border: 1px solid var(--normal-border, #99dfcb); color: var(--normal, #0f766e); font-size: 0.75rem; font-weight: 600; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Maritime Clearing Registry",
+    "overview": "ValiGuard AI operates as a high-trust Maritime Clearing Registry where QIE Network validator consensus, cross-chain bridge corridors, and Isolation Forest anomaly detections are audited in a structured daylight ledger framed by a permanent command rail. An operator opening the console immediately reads node block height and sync health in the deep Admiralty Navy rail on the left, feed and wallet session state in the 56px utility header, and medium-to-critical anomalies alongside validator voting weight and bridge liquidity on the Salt-Linen workspace canvas.\n\nThe visual posture rejects both glowing dark-slate crypto dashboards and soft dark-moss minimalist shells. Instead of dark ambient cards or decorative neon gradients, it pairs dense, hairline-divided white registry panels with crisp tonal inset strips, strict tabular-nums alignment, and disciplined color scarcity where chromatic status hues appear only on live operational signals.",
+    "keyCharacteristics": [
+      "Permanent 240px Admiralty Navy command rail (#0d1b2a) paired with a daylight Salt-Linen (#f6f7f5) analytical workspace.",
+      "Flat, hairline-bordered white registry panels (#ffffff) and inset headers (#eef2ef) delimited by 1px mineral borders (#cfd8d3 and #e3e8e5).",
+      "Harbour Cobalt (#1d4ed8) dedicated strictly to primary actions, active links, hash cells, and capacity tracks, while semantic risk tiers appear solely on live status pills, triage notices, and breakdown bars.",
+      "Public Sans Variable paired with JetBrains Mono Variable (tabular-nums) for hashes, block heights, QIE liquidity balances, latencies, and chart axes.",
+      "Truthful operational fallbacks (Unavailable, Unscored, Sync unknown, —, and explicit wallet-lock bands) whenever backend telemetry or ML scoring is absent."
+    ],
+    "rules": [
+      {
+        "name": "The Harbour Split Rule",
+        "body": "Anchor navigation permanently in Admiralty Navy (#0d1b2a) while keeping all analytical ledgers, tables, and triage panels on daylight Salt-Linen (#f6f7f5) and crisp white (#ffffff) grounds; never invert the workspace into a dark slate canvas or wrap surfaces in glowing neon borders.",
+        "section": "colors"
+      },
+      {
+        "name": "The Severity Scarcity Rule",
+        "body": "Reserve teal (#0f766e), brass (#92400e), rust (#9a3412), and crimson (#991b1b) strictly for live risk pills, status indicators, alert notices, resolution controls, and risk-tier bars; reserve Harbour Cobalt (#1d4ed8) for primary actions, active links, hash identifiers, and non-severity telemetry series.",
+        "section": "colors"
+      },
+      {
+        "name": "The Protocol Monospace Rule",
+        "body": "Use Public Sans Variable for all prose, labels, and headings, and bind JetBrains Mono Variable (tabular-nums) exclusively to transaction hashes, block heights, wallet addresses, QIE amounts, latency readouts, and chart axis ticks.",
+        "section": "typography"
+      },
+      {
+        "name": "The Tabular Ledger Rule",
+        "body": "Enforce font-variant-numeric: tabular-nums across the entire document and numeric columns so live block heights, voting-power shares, and anomaly scores align vertically without jitter as telemetry streams in.",
+        "section": "typography"
+      },
+      {
+        "name": "The Triage-First Split Rule",
+        "body": "Open the primary workspace with the 4-column hairline Registry Status Ledger followed immediately by the asymmetric 1.55fr / minmax(280px, 1fr) Primary Triage Split so unresolved anomalies and recent scored transfers anchor the left column while 24h risk distribution and validator voting weight sit inline on the right.",
+        "section": "layout"
+      },
+      {
+        "name": "The Hairline Ledger Rule",
+        "body": "Convey hierarchy at rest solely through tonal surface stepping (#f6f7f5 canvas, #ffffff ledger surface, #eef2ef inset) and 1px hairline borders (#cfd8d3 and #e3e8e5); apply ambient shadows only to the active segmented tab pill, modal article reader, and floating alert toast cards.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Machined Corner Rule",
+        "body": "Keep container and control radii tight between 4px and 6px (8px on the modal dialog) so ledger panels, inputs, and status badges read as precision instrumentation rather than soft consumer cards.",
+        "section": "shapes"
+      },
+      {
+        "name": "The Honest State Rule",
+        "body": "Gate protected telemetry behind explicit lock bands and display Unavailable, Unscored, Sync unknown, or — when API, model, or balance data is missing rather than synthesizing placeholder zeros or optimistic risk grades.",
+        "section": "components"
+      }
+    ],
+    "dos": [
+      "Do keep the 240px Admiralty Navy rail (#0d1b2a) fixed alongside the Salt-Linen workspace (#f6f7f5) at desktop widths (>=768px, narrowing to 216px below 1150px), collapsing to a focus-trapped slide-over drawer with a rgba(13, 27, 42, 0.62) backdrop below 767px.",
+      "Do pair every semantic severity pill (Normal, Medium, High, Critical, Unscored) with its explicit text label, 1px tinted border, and 1.7px-stroke vector icon so tier meaning never relies on color alone.",
+      "Do apply JetBrains Mono Variable and tabular-nums to transaction hashes, qie1... addresses, #1,245,032 block heights, QIE balances, latencies, and Chart.js axis ticks while keeping navigation, headings, and plain-English anomaly explanations in Public Sans Variable.",
+      "Do render explicit locked bands, Unavailable / Unscored / Sync unknown states, or — dashes whenever the wallet is disconnected, the backend API is offline, or the ML model is unloaded.",
+      "Do surface expandable inline Details disclosures on anomaly triage and audit rows for original triggers, full hashes, sender addresses, and observed values without forcing modal navigation."
+    ],
+    "donts": [
+      "Don't replace the daylight Salt-Linen workspace (#f6f7f5) and crisp white panels (#ffffff) with dark-slate cards, translucent glassmorphism, or glowing accent borders.",
+      "Don't apply drop shadows to static registry panels, KPI ledger cells, or table rows — reserve shadows strictly for the pressed segmented tab pill, article dialog, and live alert toast cards.",
+      "Don't add uppercase tracked eyebrow kickers above section headings, emoji glyphs inside controls, or hard offset shadows.",
+      "Don't use Harbour Cobalt (#1d4ed8) as a severity fill or use semantic warning/critical hues (#92400e, #9a3412, #991b1b) on neutral navigation chrome.",
+      "Don't introduce soft oversized radii (12px+) on cards, buttons, or inputs — stay within the 4px–6px instrument scale (8px on modal dialogs, 999px only on progress tracks and the rail alert badge)."
+    ]
+  }
+}
