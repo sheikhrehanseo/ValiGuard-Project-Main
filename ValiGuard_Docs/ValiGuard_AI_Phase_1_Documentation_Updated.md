@@ -501,7 +501,7 @@ The enum type names are `bridgestatus`, `transactionstatus`, `severitylevel`, an
 | :--- | :--- | :--- | :--- |
 | `id` | Integer | NOT NULL, PK, indexed | Bridge record identifier. |
 | `address` | String(255) | NOT NULL, unique, indexed | Unique registered contract or bridge identifier. |
-| `chain_name` | String(50) | NOT NULL, indexed | Chain or route label associated with the monitored bridge. |
+| `chain_name` | String(50) | NOT NULL, composite-indexed with `created_at` | Chain or route label associated with the monitored bridge. |
 | `status` | BridgeStatus | NOT NULL, default `ACTIVE` | Operational registry state. Allowed values: ACTIVE, PAUSED, INACTIVE. |
 | `created_at` | DateTime | NOT NULL, indexed, default UTC now | UTC insertion time. |
 | `last_verified_at` | DateTime | NULL, default UTC now, UTC now on update | Last verification or ORM update time. |
@@ -688,7 +688,7 @@ classDiagram
     AnomalyModel --> BaseAnomalyDetector : selects detector
     BaseAnomalyDetector <|-- IsolationForestDetector
     Bridge "0..1" -- "0..*" Transaction : identifies
-    Transaction "1" -- "0..*" AnomalyDetection : detections
+    Transaction "1" -- "0..*" AnomalyDetection : anomalies
     Transaction "1" -- "0..*" Alert : alerts
 ```
 

@@ -258,7 +258,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         processes.append(spawn([str(python_exe), "-m", "backend.app"], ROOT, env, "backend"))
         wait_for_http(f"{BACKEND_URL}/health", 30, "backend")
-        processes.append(spawn([npm, "run", "dev"], ROOT / "frontend", env, "frontend"))
+        processes.append(spawn([npm, "run", "dev"], ROOT / "new_frontend", env, "frontend"))
         wait_for_http(FRONTEND_URL, 45, "frontend")
         if args.demo and args.simulate:
             processes.append(spawn(

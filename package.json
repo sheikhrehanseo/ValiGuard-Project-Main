@@ -8,7 +8,10 @@
     "test": "tests"
   },
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "dev": "npm --prefix new_frontend run dev",
+    "build": "npm --prefix new_frontend run build",
+    "start": "npm --prefix new_frontend run start",
+    "test": "npm --prefix new_frontend test"
   },
   "keywords": [],
   "author": "",
