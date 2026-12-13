@@ -6,6 +6,7 @@ Tests feature_extraction, anomaly_model scoring, and edge cases.
 import pytest
 import sys
 import os
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from dataclasses import dataclass
@@ -169,6 +170,53 @@ class TestFeatureExtractor:
 
 class TestAnomalyModelScoring:
     """Test AnomalyModel scoring behavior."""
+
+    def test_single_transaction_scores_match_trained_forest(self):
+        from ml.base_detector import IsolationForestDetector
+
+        detector = IsolationForestDetector(str(Path(__file__).parent / "ml" / "models"))
+        assert detector.load()
+        rng = np.random.default_rng(42)
+        rows = rng.uniform([0, -1, -1, -1, -1, -1], [2, 10, 1, 1, 1, 1], size=(256, 6))
+        rows[0] = 0
+        reference = detector.model.decision_function(rows)
+        results = [detector.predict_raw(row) for row in rows]
+        np.testing.assert_allclose([r["decision_score"] for r in results], reference, rtol=0, atol=1e-12)
+        np.testing.assert_array_equal([r["prediction"] for r in results], detector.model.predict(rows))
+
+    def test_forest_with_feature_subsampling_uses_standard_scoring(self, monkeypatch):
+        import joblib
+        from sklearn.ensemble import IsolationForest
+        from ml.base_detector import IsolationForestDetector
+
+        rows = np.random.default_rng(7).normal(size=(32, 6))
+        model = IsolationForest(n_estimators=5, max_features=0.5, random_state=7).fit(rows)
+        monkeypatch.setattr(joblib, "load", lambda path: model)
+        detector = IsolationForestDetector(str(Path(__file__).parent / "ml" / "models"))
+        assert detector.load()
+        assert detector.predict_raw(rows[0])["decision_score"] == model.decision_function(rows[:1])[0]
+
+    def test_inference_stays_under_100ms_with_full_history(self):
+        from ml.anomaly_model import AnomalyModel
+
+        model = AnomalyModel(str(Path(__file__).parent / "ml" / "models"), detector_name="isolation_forest")
+        start = datetime(2026, 11, 15, 12)
+
+        def transaction(index):
+            tx = MockTransaction(50000 if index % 37 == 0 else 2 + index % 20,
+                                 f"sender{index % 40}", start + timedelta(seconds=index))
+            tx.tx_hash = f"0x{index:064x}"
+            return tx
+
+        assert model.hydrate_from_transactions(transaction(i) for i in range(1000)) == 1000
+        for i in range(1000, 1256):
+            tx = transaction(i)
+            before = time.perf_counter()
+            result = model.score(tx)
+            elapsed_ms = (time.perf_counter() - before) * 1000
+            assert result["risk_score"] is not None and not result.get("model_unavailable")
+            assert result["inference_latency_ms"] < 100
+            assert elapsed_ms < 100
     
     def test_score_returns_required_keys(self):
         """Test that score() returns all required keys."""

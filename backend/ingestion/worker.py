@@ -3,7 +3,9 @@ from __future__ import annotations
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from functools import partial
 import hashlib
+from itertools import chain
 import json
 import logging
 import os
@@ -15,7 +17,14 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from sqlalchemy.exc import IntegrityError
 
-from qie_node_manager import QIENodeManager, get_configured_bridge_contracts
+from qie_node_manager import (
+    QIENodeManager,
+    canonical_evm_hash,
+    get_configured_bridge_contracts,
+    is_pending_evm_transaction,
+    token_log_index,
+    token_movement_suffix,
+)
 
 # Phase 2 ML scoring.
 from ml.anomaly_model import AnomalyModel, get_model as get_anomaly_model
@@ -30,7 +39,6 @@ from core.severity import (
 # Phase 1 DB layer
 from database.db import DatabaseConfig, DatabaseManager
 from database.models import (
-    Alert,
     Bridge,
     BridgeStatus,
     SeverityLevel,
@@ -40,6 +48,8 @@ from database.models import (
 )
 
 logger = logging.getLogger(__name__)
+
+TransactionFeed = Callable[[], Iterable[Dict[str, Any]]]
 
 
 def _utc_now_naive() -> datetime:
@@ -92,7 +102,7 @@ def _coerce_float(value: Any, default: Optional[float] = None) -> Optional[float
         if s.startswith(("0x", "0X")):
             try:
                 raw_int = int(s, 16)
-                return float(raw_int) / 1e18
+                return raw_int / 10**18
             except ValueError:
                 return default
         lower = s.lower()
@@ -382,6 +392,38 @@ def _parse_evm_chain_id(raw_chain_id: Any) -> Optional[int]:
     return None
 
 
+_ERC20_TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+
+
+def _receipt_transfers(receipt: Dict[str, Any], parent: str) -> Iterable[Dict[str, Any]]:
+    """Decode standard ERC-20 Transfer(address,address,uint256) events once per log."""
+    seen = set()
+    for log in receipt.get("logs") or []:
+        if not isinstance(log, dict) or log.get("removed"):
+            continue
+        if log.get("transactionHash") and str(log["transactionHash"]).lower() != parent.lower():
+            continue
+        topics = log.get("topics")
+        if not isinstance(topics, list) or len(topics) != 3 or str(topics[0]).lower() != _ERC20_TRANSFER_TOPIC:
+            continue  # ERC-721 uses a fourth topic for the token ID.
+        token = str(log.get("address")).lower()
+        data = str(log.get("data")).lower()
+        if not re.fullmatch(r"0x[0-9a-f]{40}", token) or not re.fullmatch(r"0x[0-9a-f]{64}", data):
+            continue
+        addresses = [str(topic).lower() for topic in topics[1:]]
+        if not all(re.fullmatch(r"0x0{24}[0-9a-f]{40}", addr) for addr in addresses):
+            continue
+        index = token_log_index(log.get("logIndex"))
+        if index is not None:
+            if index in seen:
+                continue
+            seen.add(index)
+        yield {
+            "asset_address": token, "log_index": index, "raw_amount": int(data, 16),
+            "sender": "0x" + addresses[0][-40:], "receiver": "0x" + addresses[1][-40:],
+        }
+
+
 def _decode_erc20_calldata(input_hex: Any) -> Optional[Dict[str, Any]]:
     """Pure parser for ERC-20 transfer(address,uint256) and transferFrom(address,address,uint256)."""
     if not isinstance(input_hex, str) or not input_hex.startswith(("0x", "0X")):
@@ -445,8 +487,12 @@ def _extract_cosmos_message(msg: Dict[str, Any], payload: Dict[str, Any]) -> Tup
     packet = msg_inner.get("packet") if isinstance(msg_inner.get("packet"), dict) else {}
     packet_data = _try_decode_ibc_packet_data(packet.get("data")) if packet else {}
 
+    # On receipt the envelope signer is the relayer. The packet identifies
+    # the wallet whose activity and watchlist status we need to evaluate.
+    origin = packet_data.get("sender") if msg_type.endswith("msgrecvpacket") else None
     sender = (
-        msg_inner.get("from_address")
+        origin
+        or msg_inner.get("from_address")
         or msg_inner.get("sender")
         or msg_inner.get("signer")
         or packet_data.get("sender")
@@ -680,11 +726,9 @@ def normalize_transaction(
     explicit_bridge_address = tx.get("bridge_address")
     original_to: Optional[str] = None
 
-    tx_hash = str(
+    tx_hash = canonical_evm_hash(str(
         tx.get("hash") or tx.get("tx_hash") or tx.get("txHash") or ""
-    )
-    if re.fullmatch(r"0[xX][0-9a-fA-F]{64}", tx_hash):
-        tx_hash = tx_hash.lower()
+    ))
     sender = tx.get("sender") or tx.get("from") or tx.get("from_address")
     receiver = tx.get("receiver") or tx.get("to") or tx.get("to_address")
     original_to = receiver
@@ -870,7 +914,10 @@ class IngestionWorker:
         self._load_checkpoint()
 
         self._stop_event = threading.Event()
+        self._lifecycle_lock = threading.Lock()
+        self._transaction_lock = threading.RLock()
         self._thread: Optional[threading.Thread] = None
+        self._mempool_threads: List[threading.Thread] = []
 
     def _resolve_checkpoint_key(self) -> Optional[str]:
         config = getattr(self.db_manager, "config", None)
@@ -938,39 +985,73 @@ class IngestionWorker:
             logger.debug("Could not persist ingestion checkpoint: %s", exc)
 
     def start(self, daemon: bool = True) -> None:
-        """Start the polling loop in a background thread."""
-        if self._thread is not None and self._thread.is_alive():
-            logger.warning("IngestionWorker already running")
-            return
-        self._stop_event.clear()
-        self._thread = threading.Thread(
-            target=self.run, name="valiguard-ingestion", daemon=daemon
-        )
-        self._thread.start()
-        logger.info("Ingestion worker started in background thread")
+        """Start live ingestion only after any previous worker has exited."""
+        with self._lifecycle_lock:
+            if self._thread is not None and self._thread.is_alive():
+                logger.warning("IngestionWorker already running")
+                return
+            self._stop_event.clear()
+            self._thread = threading.Thread(
+                target=self.run, name="valiguard-ingestion", daemon=daemon
+            )
+            self._thread.start()
+        logger.info("Ingestion worker started")
 
     def stop(self, timeout: Optional[float] = 5.0) -> None:
-        """Signal the polling loop to stop and wait briefly for it to exit."""
-        self._stop_event.set()
-        if self._thread is not None:
-            self._thread.join(timeout=timeout)
-            self._thread = None
+        """Signal all feeds. The chain thread waits for its readers on exit."""
+        with self._lifecycle_lock:
+            self._stop_event.set()
+            thread = self._thread
+        if thread is None or self._stopping():
+            return
+        thread.join(timeout=timeout)
+        if thread.is_alive():
+            logger.warning("Ingestion worker still stopping")
+            return
+        with self._lifecycle_lock:
+            if self._thread is thread:
+                self._thread = None
         logger.info("Ingestion worker stopped")
 
     def run(self) -> None:
-        """Continuous polling loop. Runs until `stop()` is called."""
+        """Each enabled mempool polls independently of the other RPC and block backfill."""
+        try:
+            for name, fetch in self._mempool_feeds():
+                reader = threading.Thread(
+                    target=self._poll_loop,
+                    args=(partial(self._ingest_feed, fetch),),
+                    kwargs={"fixed_interval": True},
+                    name=f"valiguard-{name}-mempool",
+                )
+                self._mempool_threads.append(reader)
+                reader.start()
+            self._poll_loop(self._poll_chain_once)
+        finally:
+            self._stop_event.set()
+            for reader in self._mempool_threads:
+                if reader.ident is not None:
+                    reader.join()
+            self._mempool_threads.clear()
+
+    def _poll_loop(
+        self, poll: Callable[[], List[Dict[str, Any]]], *, fixed_interval: bool = False
+    ) -> None:
         backoff = self.poll_interval
         while not self._stop_event.is_set():
+            started = time.monotonic()
             try:
-                new_txs = self.poll_once()
+                new_txs = poll()
                 if new_txs:
                     logger.info("Ingested %d new transaction(s)", len(new_txs))
-                backoff = self.poll_interval
+                delay = backoff = self.poll_interval
+                if fixed_interval:
+                    # Count RPC and scoring time toward the next pending sample.
+                    delay = max(0.0, delay - (time.monotonic() - started))
             except Exception as exc:  # noqa: BLE001
-                logger.error("Ingestion poll failed: %s — backing off %.1fs", exc, backoff)
-                backoff = min(backoff * 2.0, self.max_backoff)
+                delay = backoff = min(backoff * 2.0, self.max_backoff)
+                logger.error("%s failed: %s — backing off %.1fs", threading.current_thread().name, exc, delay)
 
-            self._stop_event.wait(backoff)
+            self._stop_event.wait(delay)
 
     def _is_tendermint_endpoint(self) -> bool:
         """Recognize local nodes and HTTPS Tendermint gateways alike."""
@@ -1011,6 +1092,7 @@ class IngestionWorker:
                         **tx.to_dict(),
                         "transaction_id": tx.id,
                         "is_update": True,
+                    "status_history": item["status_history"],
                         "risk_score": scored.get("risk_score"),
                         "severity": scored.get("severity"),
                         "reason": scored.get("reason"),
@@ -1129,8 +1211,11 @@ class IngestionWorker:
 
         reconciled: List[Dict[str, Any]] = []
         for snap in pending_snapshots:
+            if self._stopping():
+                break
             final_status: Optional[str] = None
             height: Optional[int] = None
+            receipt = None
 
             if has_evm_receipts:
                 try:
@@ -1163,80 +1248,84 @@ class IngestionWorker:
             if final_status not in ("confirmed", "failed"):
                 continue
 
-            updated = self._handle_raw({
+            settled = {
                 **snap,
                 "_source": "block",
                 "status": final_status,
                 "height": height if height is not None else 1,
-            })
-            if updated is not None:
-                reconciled.append(updated)
+            }
+            # Settle the pending parent last so a restart can retry its remaining logs.
+            movements = iter(self._evm_movements(settled, receipt))
+            parent = next(movements)
+            for movement in chain(movements, (parent,)):
+                updated = self._handle_raw(movement)
+                if updated is not None:
+                    reconciled.append(updated)
         return reconciled
 
     def poll_once(self) -> List[Dict[str, Any]]:
-        """
-        Execute a single polling iteration across Tendermint RPC, Standard
-        EVM JSON-RPC, and QIE Mainnet Explorer REST API v2.
-        """
-        new_normalized: List[Dict[str, Any]] = []
+        """Synchronously sample all enabled feeds once for manual callers."""
+        events = []
+        for _, fetch in self._mempool_feeds():
+            events.extend(self._ingest_feed(fetch))
+        events.extend(self._poll_chain_once())
+        return events
+
+    def _mempool_feeds(self) -> Iterable[Tuple[str, TransactionFeed]]:
+        if not self.mempool_enabled:
+            return
+        if self._is_tendermint_endpoint():
+            yield "tendermint", self._fetch_mempool_txs
+        if self.evm_rpc_enabled:
+            yield "evm", self._fetch_evm_mempool_txs
+
+    def _stopping(self) -> bool:
+        return self._stop_event.is_set() and (
+            threading.current_thread() is self._thread
+            or threading.current_thread() in self._mempool_threads
+        )
+
+    def _ingest_feed(self, fetch: TransactionFeed) -> List[Dict[str, Any]]:
+        events = []
+        if self._stopping():
+            return events
+        for raw in fetch():
+            if self._stopping():
+                break  # Leave the partially consumed block's checkpoint unchanged.
+            event = self._handle_raw(raw)
+            if event is not None:
+                events.append(event)
+        return events
+
+    def _poll_chain_once(self) -> List[Dict[str, Any]]:
+        events = []
         use_tendermint = self._is_tendermint_endpoint()
         use_public_qie = self._is_public_qie_gateway()
-
         now = time.time()
         if hasattr(self.db_manager, "get_session") and now - self._last_recovery_sync >= 30.0:
-            self.recover_unscored_transactions(limit=50)
+            with self._transaction_lock:
+                self.recover_unscored_transactions(limit=50)
             self._last_recovery_sync = now
 
         if (use_public_qie or use_tendermint) and hasattr(self.db_manager, "get_session"):
             if now - self._last_validator_sync >= 30.0:
                 self._sync_live_qie_validators()
                 self._last_validator_sync = now
-            if now - self._last_bridge_sync >= 30.0:
+            if not self._stopping() and now - self._last_bridge_sync >= 30.0:
                 self._sync_live_qie_bridges()
                 self._last_bridge_sync = now
 
-        if use_public_qie:
-            if now - self._last_explorer_sync >= 10.0:
-                for raw in self._fetch_explorer_recent_txs():
-                    normalized = self._handle_raw(raw)
-                    if normalized is not None:
-                        new_normalized.append(normalized)
-                self._last_explorer_sync = now
+        if use_public_qie and now - self._last_explorer_sync >= 10.0:
+            events.extend(self._ingest_feed(self._fetch_explorer_recent_txs))
+            self._last_explorer_sync = now
 
-        # 1) Tendermint Mempool (unconfirmed txs).
-        if self.mempool_enabled and use_tendermint:
-            for raw in self._fetch_mempool_txs():
-                normalized = self._handle_raw(raw)
-                if normalized is not None:
-                    new_normalized.append(normalized)
-
-        # 2) Tendermint Latest block (confirmed txs).
         if use_tendermint:
-            for raw in self._fetch_latest_block_txs():
-                normalized = self._handle_raw(raw)
-                if normalized is not None:
-                    new_normalized.append(normalized)
-
-        # 3) Standard EVM JSON-RPC Mempool (pending txs).
-        if self.mempool_enabled and self.evm_rpc_enabled:
-            for raw in self._fetch_evm_mempool_txs():
-                normalized = self._handle_raw(raw)
-                if normalized is not None:
-                    new_normalized.append(normalized)
-
-        # 4) Standard EVM JSON-RPC Latest blocks (confirmed txs).
+            events.extend(self._ingest_feed(self._fetch_latest_block_txs))
         if self.evm_rpc_enabled:
-            for raw in self._fetch_evm_latest_block_txs():
-                normalized = self._handle_raw(raw)
-                if normalized is not None:
-                    new_normalized.append(normalized)
-
-            # 5) Reconcile any previously delayed EVM receipts still marked pending.
-            new_normalized.extend(self.reconcile_pending_evm_receipts(limit=25))
-        elif use_tendermint:
-            new_normalized.extend(self.reconcile_pending_evm_receipts(limit=25))
-
-        return new_normalized
+            events.extend(self._ingest_feed(self._fetch_evm_latest_block_txs))
+        if (self.evm_rpc_enabled or use_tendermint) and not self._stopping():
+            events.extend(self.reconcile_pending_evm_receipts(limit=25))
+        return events
 
     def _sync_live_qie_validators(self) -> None:
         """
@@ -1391,7 +1480,7 @@ class IngestionWorker:
         if not hasattr(self.node_manager, "get_explorer_recent_transactions"):
             return []
         try:
-            txs = self.node_manager.get_explorer_recent_transactions(limit=30)
+            txs = self.node_manager.get_explorer_recent_transactions(limit=None)
             return list(reversed(txs))
         except Exception as exc:
             logger.debug(f"Explorer recent txs fetch failed: {exc}")
@@ -1470,7 +1559,7 @@ class IngestionWorker:
             symbol = self._decode_abi_string(sym_raw)
 
         # Only cache once metadata is resolved so transient RPC failures can retry later.
-        if decimals is not None or symbol is not None:
+        if decimals is not None:
             with self._erc20_cache_lock:
                 self._erc20_metadata_cache[key] = (decimals, symbol)
         return decimals, symbol
@@ -1495,6 +1584,12 @@ class IngestionWorker:
                 if str(details.get("hash", "")).lower() == canonical_hash.lower():
                     raw_tx = {**details, **raw_tx}
         normalized = normalize_transaction(raw_tx, bridge_id=self.bridge_id)
+        decimals = raw_tx.get("token_decimals")
+        if normalized["asset_address"] and isinstance(decimals, int) and 0 <= decimals <= 255:
+            # The Explorer already supplied the units used by this token's receipt logs.
+            key = normalized["asset_address"].lower()
+            with self._erc20_cache_lock:
+                self._erc20_metadata_cache[key] = (decimals, normalized["asset_symbol"])
         raw_erc20_amount = normalized.pop("_raw_erc20_amount", None)
         if (
             raw_erc20_amount is not None
@@ -1507,46 +1602,33 @@ class IngestionWorker:
             if symbol and normalized.get("asset_symbol") in (None, "ERC20"):
                 normalized["asset_symbol"] = symbol
 
+        # Finish RPC lookups first. Serialize the status check, commit and callback
+        # so a pending observation cannot overwrite or follow a settled event.
+        with self._transaction_lock:
+            return self._persist_and_publish(normalized, raw_tx)
+
+    def _persist_and_publish(
+        self, normalized: Dict[str, Any], raw_tx: Dict[str, Any]
+    ) -> Optional[Dict[str, Any]]:
         tx_hash = normalized.get("tx_hash") or ""
         if not tx_hash:
             return None
-        with self.db_manager.get_session() as session:
-            existing = session.query(Transaction).filter_by(tx_hash=tx_hash).first()
-            if existing is not None:
-                if existing.status == TransactionStatus.FAILED and normalized["status"] == "confirmed":
-                    return None  # Inclusion-only feeds cannot undo an observed execution failure.
-                enriches_asset = (
-                    (normalized.get("asset_address") and not existing.asset_address)
-                    or (normalized.get("asset_symbol") and not existing.asset_symbol)
-                    or (existing.value is None and normalized.get("value") is not None)
-                    or (
-                        existing.asset_symbol == "ERC20"
-                        and normalized.get("asset_symbol") not in (None, "ERC20")
-                    )
-                )
-                if existing.status.value == normalized["status"] and not enriches_asset:
-                    return None
-                if (existing.asset_address and not normalized.get("asset_address")) or (
-                    "_evm_message_index" in raw_tx and normalized["sender"] is None
-                ):
-                    for key in ("value", "asset_symbol", "asset_address", "sender", "receiver", "source_chain", "destination_chain"):
-                        normalized[key] = getattr(existing, key)
-                if normalized["status"] == "pending" and existing.status != TransactionStatus.PENDING:
-                    return None  # Never regress a settled transaction to pending.
-        normalized["is_update"] = existing is not None
-
         try:
-            persisted = self._persist_transaction(normalized)
+            persisted = self._persist_transaction(normalized, raw_tx)
         except IntegrityError:
             logger.debug("Concurrent duplicate transaction skipped: %s", tx_hash)
             return None
         if persisted is None:
             return None
+        moved = persisted.get("moved_token")
+        if moved and hasattr(self.anomaly_model, "rename_history_entry"):
+            self.anomaly_model.rename_history_entry(*moved)
         scored = persisted["score"]
         model_unavailable = bool(
             scored.get("model_unavailable") or scored.get("risk_score") is None
         )
         normalized["anomaly_score"] = scored["risk_score"]
+        normalized["status_history"] = persisted["status_history"]
         normalized["risk_score"] = scored["risk_score"]
         normalized["confidence"] = scored.get("confidence")
         normalized["severity"] = scored["severity"] if not model_unavailable else None
@@ -1570,12 +1652,98 @@ class IngestionWorker:
 
         return normalized
 
+    @staticmethod
+    def _match_movement(
+        session, tx: Dict[str, Any], raw: Dict[str, Any]
+    ) -> Tuple[Optional[Transaction], Optional[Tuple[str, str, str]]]:
+        """Resolve a shared EVM hash before applying ordinary status/asset updates."""
+        parent, _, suffix = tx["tx_hash"].partition("#")
+        rows = session.query(Transaction)
+        token = bool(tx["asset_address"]) and not tx["asset_address"].startswith("cosmos:")
+        native = not tx["asset_address"] and tx["asset_symbol"] == "QIE" and (tx["value"] or 0) > 0
+        if not (token or native) or (suffix and not token):
+            return rows.filter_by(tx_hash=tx["tx_hash"]).first(), None
+
+        def matches_unindexed_first(row):
+            # A token stored before a log index was available (including during
+            # model outages) retains its ordinal key on subsequent snapshots.
+            return (
+                row is not None and raw.get("token_ordinal", 0) == 0
+                and row.asset_address == tx["asset_address"] and row.value == tx["value"]
+                and row.sender == tx["sender"] and row.receiver == tx["receiver"]
+            )
+
+        existing = rows.filter_by(tx_hash=parent).first()
+        if token and existing and not existing.asset_address and (existing.value or 0) > 0:
+            # Native RPC arrived first. Never enrich a positive QIE transfer into a token.
+            suffix = suffix or token_movement_suffix(raw.get("log_index"))
+            tx["tx_hash"] = f"{parent}#{suffix}"
+            movement = rows.filter_by(tx_hash=tx["tx_hash"]).first()
+            if movement is None and suffix.startswith("log") and raw.get("token_ordinal", 0) == 0:
+                fallback = rows.filter_by(tx_hash=f"{parent}#tt0").first()
+                if matches_unindexed_first(fallback):
+                    tx["tx_hash"] = fallback.tx_hash
+                    return fallback, None
+            return movement, None
+
+        if existing and existing.asset_address and not existing.asset_address.startswith("cosmos:"):
+            # Explorer initially saw only the first token, so it owns the bare
+            # hash. Its detection records the log index even across restarts.
+            detection = existing.anomalies[0] if existing.anomalies else None
+            features = (detection.features_used or {}) if detection else {}
+            original = token_movement_suffix(features.get("token_log_index"))
+            if token and (suffix == original or (original == "tt0" and matches_unindexed_first(existing))):
+                # A repeat Explorer snapshot already knows about the native leg.
+                tx["tx_hash"] = parent
+                return existing, None
+            if token and not suffix and original.startswith("log") and raw.get("log_index") is not None:
+                # A later page can start with a different log from the same parent.
+                incoming = token_movement_suffix(raw["log_index"])
+                if incoming != original:
+                    suffix = incoming
+                    tx["tx_hash"] = f"{parent}#{suffix}"
+            if native:
+                # Keep the same row ID and all foreign keys. Flush before inserting
+                # the parent so both writes commit (or roll back) together.
+                existing.tx_hash = f"{parent}#{original}"
+                session.flush()
+                return None, (existing.asset_address, parent, existing.tx_hash)
+        if suffix:
+            existing = rows.filter_by(tx_hash=tx["tx_hash"]).first()
+        return existing, None
+
+    @staticmethod
+    def _needs_update(existing: Transaction, tx: Dict[str, Any], raw_tx: Dict[str, Any]) -> bool:
+        if existing.status == TransactionStatus.FAILED and tx["status"] == "confirmed":
+            return False  # Inclusion alone cannot undo an observed failure.
+        if tx["status"] == "pending" and existing.status != TransactionStatus.PENDING:
+            return False
+        enriches_asset = (
+            (tx["asset_address"] and not existing.asset_address)
+            or (tx["asset_symbol"] and not existing.asset_symbol)
+            or (existing.value is None and tx["value"] is not None)
+            or (existing.asset_symbol == "ERC20" and tx["asset_symbol"] not in (None, "ERC20"))
+        )
+        if existing.status.value == tx["status"] and not enriches_asset:
+            return False
+        if (existing.asset_address and not tx["asset_address"]) or (
+            "_evm_message_index" in raw_tx and tx["sender"] is None
+        ):
+            for key in ("value", "asset_symbol", "asset_address", "sender", "receiver", "source_chain", "destination_chain"):
+                tx[key] = getattr(existing, key)
+        return True
+
     def _persist_transaction(
-        self, normalized: Dict[str, Any]
+        self, normalized: Dict[str, Any], raw_tx: Dict[str, Any]
     ) -> Optional[Dict[str, Any]]:
         """Persist Transaction + AnomalyDetection + (optional) Alert rows."""
         try:
             with self.db_manager.get_session() as session:
+                log_index = raw_tx.get("log_index")
+                existing, moved_token = self._match_movement(session, normalized, raw_tx)
+                if existing is not None and not self._needs_update(existing, normalized, raw_tx):
+                    return None
+                normalized["is_update"] = existing is not None
                 status_str = normalized.get("status") or "pending"
                 status_enum = (
                     TransactionStatus.CONFIRMED if status_str == "confirmed"
@@ -1605,8 +1773,12 @@ class IngestionWorker:
                     asset_symbol=normalized.get("asset_symbol"),
                     asset_address=normalized.get("asset_address"),
                 )
+                result["moved_token"] = moved_token
+                detection = result["detection"]
+                if detection and normalized["asset_address"] and log_index is not None:
+                    detection.features_used = {**detection.features_used, "token_log_index": log_index}
 
-                alert = session.query(Alert).filter_by(transaction_id=result["transaction"].id).first()
+                alert = result["automatic_alert"]
                 result["alert_state"] = {
                     "alert_id": alert.id if alert else None,
                     "is_resolved": alert.is_resolved if alert else False,
@@ -1710,6 +1882,8 @@ class IngestionWorker:
                     prefetched_blocks = dict(pool.map(_fetch_tm_block, heights_to_fetch))
 
         for height in range(start_height, end_height + 1):
+            if self._stopping():
+                return
             candidate = block
             if height != current_height:
                 if height in prefetched_blocks:
@@ -1751,34 +1925,72 @@ class IngestionWorker:
 
     def _fetch_evm_mempool_txs(self) -> Iterable[Dict[str, Any]]:
         """Fetch pending transactions from the EVM mempool, tracking availability honestly."""
-        if hasattr(self.node_manager, "get_evm_pending_transactions_status"):
-            try:
+        try:
+            if hasattr(self.node_manager, "get_evm_pending_transactions_status"):
                 status = self.node_manager.get_evm_pending_transactions_status(timeout=2)
-                txs = status.get("transactions") or []
                 if not status.get("available"):
                     self.feed_health["evm_mempool"] = "unavailable"
-                else:
-                    self.feed_health["evm_mempool"] = "available" if txs else "empty"
-            except Exception as exc:
-                logger.debug("EVM mempool RPC unavailable: %s", exc)
-                self.feed_health["evm_mempool"] = "unavailable"
-                return []
-        elif hasattr(self.node_manager, "get_evm_pending_transactions"):
-            try:
+                    return []
+                txs = status.get("transactions")
+            elif hasattr(self.node_manager, "get_evm_pending_transactions"):
                 txs = self.node_manager.get_evm_pending_transactions(timeout=2)
-                self.feed_health["evm_mempool"] = "available" if txs else "empty"
-            except Exception as exc:
-                logger.debug("EVM mempool RPC unavailable: %s", exc)
-                self.feed_health["evm_mempool"] = "unavailable"
+            else:
                 return []
-        else:
+        except Exception as exc:
+            logger.debug("EVM mempool RPC unavailable: %s", exc)
+            self.feed_health["evm_mempool"] = "unavailable"
             return []
 
-        out: List[Dict[str, Any]] = []
-        for tx in txs or []:
-            if isinstance(tx, dict):
-                out.append({**tx, "_source": "mempool", "status": "pending"})
+        # Apply the same inclusion check to custom and legacy node clients.
+        out = [
+            {**tx, "_source": "mempool", "status": "pending"}
+            for tx in txs or [] if is_pending_evm_transaction(tx)
+        ]
+        if out:
+            self.feed_health["evm_mempool"] = "available"
+        else:
+            self.feed_health["evm_mempool"] = "empty" if txs == [] else "unavailable"
         return out
+
+    def _evm_movements(
+        self, tx: Dict[str, Any], receipt: Optional[Dict[str, Any]]
+    ) -> Iterable[Dict[str, Any]]:
+        """Expand successful executions using the same movement keys as Explorer."""
+        if (
+            tx["status"] != "confirmed" or not tx.get("hash")
+            or not isinstance(receipt, dict) or receipt.get("status") not in (1, "0x1", "0x01")
+        ):
+            yield tx
+            return
+
+        parent = canonical_evm_hash(tx["hash"])
+        native = not tx.get("asset_address") and (_coerce_float(tx.get("value")) or 0) > 0
+        bridges = get_configured_bridge_contracts()
+        found = False
+        for ordinal, transfer in enumerate(_receipt_transfers(receipt, parent)):
+            if native and ordinal == 0:
+                yield tx
+            found = True
+            token = transfer["asset_address"]
+            decimals, symbol = self._resolve_erc20_metadata(token)
+            amount = transfer.pop("raw_amount")
+            suffix = token_movement_suffix(transfer["log_index"], ordinal)
+            bridge = next((addr for addr in (token, transfer["sender"], transfer["receiver"])
+                           if addr in bridges), None)
+            symbol = symbol or "ERC20"
+            route = f"{symbol} Bridge" if bridge else f"{symbol} Token Transfer"
+            yield {
+                **transfer,
+                "hash": f"{parent}#{suffix}" if native or ordinal else parent,
+                "parent_tx_hash": parent, "token_ordinal": ordinal,
+                "value": round(amount / (10 ** decimals), 6) if decimals is not None else None,
+                "asset_symbol": symbol, "bridge_address": bridge,
+                "source_chain": route[:50], "destination_chain": "QIE",
+                "height": tx["height"], "timestamp": tx.get("timestamp"),
+                "_source": "block", "status": "confirmed",
+            }
+        if not found:
+            yield tx
 
     def _fetch_evm_latest_block_txs(self) -> Iterable[Dict[str, Any]]:
         """
@@ -1805,6 +2017,8 @@ class IngestionWorker:
             else current_height
         )
         for height in range(start_height, min(current_height, start_height + 99) + 1):
+            if self._stopping():
+                return
             try:
                 block = (
                     latest_info
@@ -1818,6 +2032,10 @@ class IngestionWorker:
             if not isinstance(block, dict) or not block.get("found") or int(block.get("height") or 0) != height:
                 return  # Retry the missing block on the next poll.
             block_txs = [tx for tx in (block.get("transactions") or []) if isinstance(tx, dict)]
+            if block_txs and self._last_evm_block_height is None:
+                # Keep this first block replayable if interrupted between its movements.
+                self._last_evm_block_height = height - 1
+                self._save_checkpoint()
             receipts: Dict[str, Any] = {}
             has_receipt_client = hasattr(self.node_manager, "get_evm_transaction_receipt")
             if block_txs and has_receipt_client:
@@ -1857,8 +2075,8 @@ class IngestionWorker:
 
             self._missing_receipt_retries.pop(height, None)
             for tx in block_txs:
+                receipt = receipts.get(tx.get("hash"))
                 if has_receipt_client:
-                    receipt = receipts.get(tx.get("hash"))
                     receipt_status = receipt.get("status") if isinstance(receipt, dict) else None
                     if receipt_status in (0, "0x0", "0x00", False):
                         status = "failed"
@@ -1870,13 +2088,13 @@ class IngestionWorker:
                 else:
                     status = "confirmed"
 
-                yield {
+                yield from self._evm_movements({
                     **tx,
                     "_source": "block",
                     "status": status,
                     "height": height,
                     "timestamp": tx.get("timestamp") or block.get("timestamp"),
-                }
+                }, receipt)
 
             # Caller has persisted every yielded transaction before advancing.
             self._last_evm_block_height = height

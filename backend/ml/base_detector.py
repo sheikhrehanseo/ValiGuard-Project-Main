@@ -68,6 +68,7 @@ class IsolationForestDetector(BaseAnomalyDetector):
     def __init__(self, model_dir: str = "backend/ml/models") -> None:
         self.model_dir = model_dir
         self.model: Optional[Any] = None
+        self._single_row = None
         self._model_version: str = "untrained"
         self._metadata: Dict[str, Any] = {}
 
@@ -95,6 +96,7 @@ class IsolationForestDetector(BaseAnomalyDetector):
         return None
 
     def load(self) -> bool:
+        self._single_row = None
         if not JOBLIB_AVAILABLE:
             self.model = None
             self._model_version = "fallback"
@@ -126,6 +128,7 @@ class IsolationForestDetector(BaseAnomalyDetector):
             # Force single-threaded execution for predictable <100ms per-tx inference.
             if self.model is not None and hasattr(self.model, "n_jobs"):
                 self.model.n_jobs = 1
+            self._single_row = self._prepare_single_row(self.model)
 
             logger.info("Model loaded successfully from %s", model_path)
             logger.info("Model version: %s", self._model_version)
@@ -140,6 +143,28 @@ class IsolationForestDetector(BaseAnomalyDetector):
     def is_loaded(self) -> bool:
         return self.model is not None
 
+    @staticmethod
+    def _prepare_single_row(model):
+        """Cache sklearn's fitted leaf depths for repeated one-transaction calls."""
+        try:
+            from sklearn.ensemble import IsolationForest
+            from sklearn.ensemble._iforest import _average_path_length
+
+            if (type(model) is not IsolationForest or model.max_samples_ <= 1
+                    or model._max_features != model.n_features_in_):
+                return None
+            # Same path lengths, normalization and tree order as _compute_score_samples.
+            # Only the leaf lookup depends on the incoming transaction.
+            trees = tuple(
+                (tree.tree_.apply, model._decision_path_lengths[i] + model._average_path_length_per_tree[i] - 1.0)
+                for i, tree in enumerate(model.estimators_)
+            )
+            denominator = len(trees) * _average_path_length([model.max_samples_])
+        except (ImportError, AttributeError):
+            # Other sklearn versions may not expose the fitted depth arrays.
+            return None
+        return model, trees, denominator
+
     def predict_raw(
         self,
         features: Sequence[float] | np.ndarray,
@@ -148,8 +173,18 @@ class IsolationForestDetector(BaseAnomalyDetector):
         if self.model is None:
             raise RuntimeError("IsolationForestDetector is not loaded")
 
-        feature_row = [list(features) if isinstance(features, np.ndarray) else features]
-        decision_score = float(self.model.decision_function(feature_row)[0])
+        cache = self._single_row
+        if cache is not None and cache[0] is self.model:
+            _, trees, denominator = cache
+            # Check shape and type once before using sklearn's unchecked tree traversal.
+            row = np.asarray(features, dtype=np.float32, order="C")
+            if row.shape != (self.model.n_features_in_,) or not np.isfinite(row).all():
+                raise ValueError("Expected one finite feature vector matching the trained forest")
+            row = row[None, :]
+            depth = sum(lengths[apply(row)[0]] for apply, lengths in trees)
+            decision_score = float(-(2 ** (-depth / denominator))[0] - self.model.offset_)
+        else:
+            decision_score = float(self.model.decision_function([features])[0])
         prediction = -1 if decision_score < 0 else 1
         return {
             "prediction": prediction,

@@ -1,0 +1,42 @@
+@startuml
+top to bottom direction
+
+package "Blockchain & Telemetry Feeds" {
+    component "Tendermint & EVM JSON-RPC" as RPC
+    component "QIE Explorer REST v2\n(/transactions, pending, /token-transfers)" as EXP
+    component "Cosmos REST\n(Validators & IBC Channels)" as COS
+}
+
+package "Ingestion & Normalization Worker" {
+    component "ERC-20 Calldata & Protobuf Decoders\n(Nullable Raw-Entry Guard)" as DEC
+    component "Validator Sync & Node Health" as HEALTH
+}
+
+package "Per-Asset Behavioral Scoring Engine" {
+    component "Asset-Partitioned FeatureExtractor\n(24h Causal Deques, H=1000/2000, Hash Upsert)" as HIST
+    component "BaseAnomalyDetector Registry\n(IsolationForestDetector | GraphDetectorAdapter)" as DET
+    component "Production Policy Layer\n(Traffic Scaling, v<=0 Cap, Outlier >=80, Watchlist >=85)" as POLICY
+}
+
+package "Persistence, Auth & Real-Time Delivery" {
+    database "SQLAlchemy Store\n(Bridges, Txs, Detections, Alerts, Validators)" as DB
+    component "EIP-191 Nonce + HS256 JWT + Operator Allowlist" as AUTH
+    component "Flask REST API & Socket.IO\n(emitted_at_ms Telemetry)" as API
+    component "Next.js Validator & Triage Console" as UI
+}
+
+RPC --> DEC
+EXP --> DEC
+RPC --> HEALTH
+COS --> HEALTH
+DEC --> HIST
+HIST --> DET
+DET --> POLICY
+POLICY --> DB : Idempotent Upsert & Alert Lifecycle
+HEALTH --> DB
+AUTH --> API
+DB --> API
+HEALTH --> API
+API --> UI : Authenticated Rooms & REST
+
+@enduml

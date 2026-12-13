@@ -54,6 +54,49 @@ def get_configured_bridge_contracts() -> Set[str]:
     }
 
 
+def canonical_evm_hash(tx_hash: str) -> str:
+    """Normalize the EVM parent without changing Cosmos hashes or movement suffixes."""
+    parent, separator, suffix = tx_hash.partition("#")
+    if re.fullmatch(r"0[xX][0-9a-fA-F]{64}", parent):
+        return parent.lower() + separator + suffix
+    return tx_hash
+
+
+def _has_rpc_value(value: Any) -> bool:
+    """Some RPCs use all-zero hex placeholders for missing hashes and heights."""
+    return bool(value) and not re.fullmatch(r"(?:0[xX])?0+", str(value))
+
+
+def is_pending_evm_transaction(tx: Any) -> bool:
+    """Reject mined transactions even when a gateway labels its latest block pending."""
+    if not isinstance(tx, dict) or not (tx.get("hash") or tx.get("tx_hash") or tx.get("txHash")):
+        return False
+    if _has_rpc_value(tx.get("blockHash")) or tx.get("status") not in (None, "", "pending", "unconfirmed"):
+        return False
+    # A proposed height alone is valid. Index zero is a real position in a block.
+    return not (_has_rpc_value(tx.get("blockNumber")) and tx.get("transactionIndex") is not None)
+
+
+def token_log_index(value: Any) -> Optional[int]:
+    """Explorer uses decimal indices and RPC receipts use hex quantities."""
+    if isinstance(value, str) and re.fullmatch(r"0[xX][0-9a-fA-F]+", value):
+        return int(value, 16)
+    return int(value) if str(value).isdecimal() else None
+
+
+def token_movement_suffix(log_index: Any, occurrence: int = 0) -> str:
+    """Use the log's position on-chain, falling back to its Explorer ordinal."""
+    index = token_log_index(log_index)
+    return f"log{index}" if index is not None else f"tt{occurrence}"
+
+
+def _explorer_native_value(item: Dict[str, Any]) -> float:
+    try:
+        return int(str(item.get("value"))) / 10**18
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+
+
 _BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 
 
@@ -370,15 +413,15 @@ class QIENodeManager:
         )
 
     def get_explorer_recent_transactions(
-        self, limit: int = 30, timeout: int = 4
+        self, limit: Optional[int] = 30, timeout: int = 4
     ) -> List[Dict[str, Any]]:
         """
         Fetch real pending transactions, token transfers (/token-transfers),
         and native/contract transactions (/transactions) from QIE Explorer API v2.
 
-        Preserves multiple token transfers sharing the same transaction hash by
-        assigning deterministic secondary record keys (`<tx_hash>#log<idx>` or
-        `<tx_hash>#tt<n>`) while keeping the primary transfer on `<tx_hash>`.
+        Reserve the parent hash for a nonzero native transfer. For token-only
+        transactions the first token retains the parent hash as before.
+        With limit=None return all movements in the fetched pages.
         """
         tx_items: List[Dict[str, Any]] = []
         token_transfer_items: List[Dict[str, Any]] = []
@@ -415,32 +458,69 @@ class QIENodeManager:
         except Exception as exc:
             logger.debug(f"QIE explorer token-transfers fetch failed: {exc}")
 
-        seen_base_hashes: Set[str] = set()
+        # The general and token feeds are independent snapshots. A payable
+        # contract call can carry QIE and emit one or more token transfers.
+        embedded_parents: Dict[str, Dict[str, Any]] = {}
+        native_parents: Dict[str, Dict[str, Any]] = {}
+        for item in tx_items:
+            if isinstance(item, dict) and item.get("hash"):
+                parent_hash = canonical_evm_hash(item["hash"])
+                if item.get("token_transfers"):
+                    embedded_parents[parent_hash] = item
+                if _explorer_native_value(item) > 0:
+                    native_parents[parent_hash] = item
+
+        # A recent transaction may have embedded logs before the transfer
+        # endpoint lists them. Use each log once across both responses.
+        token_transfer_items = list(token_transfer_items)
+        for parent_hash, item in embedded_parents.items():
+            height = item.get("block") or item.get("block_number")
+            states = {str(item.get(key)).lower() for key in ("status", "result")}
+            if height is None or states & {"pending", "error", "failed", "reverted"}:
+                continue
+            for ordinal, transfer in enumerate(item.get("token_transfers") or []):
+                if isinstance(transfer, dict):
+                    token_transfer_items.append({
+                        "timestamp": item.get("timestamp"), "block_number": height,
+                        **transfer, "tx_hash": parent_hash, "_embedded_ordinal": ordinal,
+                    })
+
         seen_record_hashes: Set[str] = set()
+        seen_logs: Set[Tuple[str, str]] = set()
         tt_hash_counts: Dict[str, int] = {}
+        mixed_parents: Dict[str, Dict[str, Any]] = {}
         normalized_list: List[Dict[str, Any]] = []
 
         # Process token transfers first, preserving multiple movements per tx_hash
-        for tt in token_transfer_items[: max(limit // 2, 10)]:
+        for tt in token_transfer_items:
             if not isinstance(tt, dict):
                 continue
-            base_hash = tt.get("tx_hash") or tt.get("transaction_hash")
+            base_hash = canonical_evm_hash(tt.get("tx_hash") or tt.get("transaction_hash") or "")
             if not base_hash:
                 continue
+            if base_hash in native_parents:
+                mixed_parents[base_hash] = native_parents[base_hash]
+            # Reserve room for the native parent even on a page full of logs.
+            if limit is not None and len(normalized_list) + len(mixed_parents) >= limit:
+                break
 
-            occurrence = tt_hash_counts.get(base_hash, 0)
-            tt_hash_counts[base_hash] = occurrence + 1
-            if occurrence == 0:
-                record_hash = base_hash
-            else:
-                log_idx = tt.get("log_index")
-                suffix = f"log{log_idx}" if log_idx is not None else f"tt{occurrence}"
-                record_hash = f"{base_hash}#{suffix}"
-
-            if record_hash in seen_record_hashes:
+            count = tt_hash_counts.get(base_hash, 0)
+            occurrence = tt.get("_embedded_ordinal", count)
+            # Both endpoints can report the same log with only one supplying
+            # its index. Match those copies by their position within the parent.
+            if occurrence < count and (
+                tt.get("log_index") is None or (base_hash, f"tt{occurrence}") in seen_logs
+            ):
                 continue
+            suffix = token_movement_suffix(tt.get("log_index"), occurrence)
+            # A second feed can start at a different log. Only the first unique
+            # token gets the bare hash, regardless of its position on that feed.
+            record_hash = f"{base_hash}#{suffix}" if base_hash in native_parents or count else base_hash
+            if record_hash in seen_record_hashes or (base_hash, suffix) in seen_logs:
+                continue
+            seen_logs.add((base_hash, suffix))
+            tt_hash_counts[base_hash] = count + 1
             seen_record_hashes.add(record_hash)
-            seen_base_hashes.add(base_hash)
 
             from_obj = tt.get("from") if isinstance(tt.get("from"), dict) else {}
             to_obj = tt.get("to") if isinstance(tt.get("to"), dict) else {}
@@ -471,13 +551,10 @@ class QIENodeManager:
             token_name = (token_obj.get("name") or "").strip()
             token_addr = (token_obj.get("address") or token_obj.get("address_hash") or receiver).strip()
             token_addr_lower = token_addr.lower()
-            is_verified_bridge = (
-                token_addr_lower in configured_bridges
-                or sender.lower() in configured_bridges
-                or receiver.lower() in configured_bridges
-            )
+            bridge_address = next((addr for addr in (token_addr_lower, sender.lower(), receiver.lower())
+                                   if addr in configured_bridges), None)
 
-            if is_verified_bridge:
+            if bridge_address:
                 route_name = f"{token_symbol or token_name or 'QIE'} Bridge"
             elif token_symbol and token_name and token_symbol.lower() not in token_name.lower():
                 route_name = f"{token_name} ({token_symbol})"
@@ -491,6 +568,9 @@ class QIENodeManager:
             normalized_list.append({
                 "hash": record_hash,
                 "parent_tx_hash": base_hash,
+                "log_index": token_log_index(tt.get("log_index")),
+                "token_ordinal": occurrence,
+                "token_decimals": decimals,
                 "sender": sender,
                 "receiver": receiver,
                 "value": value_amount,
@@ -498,7 +578,7 @@ class QIENodeManager:
                 "asset_address": token_addr_lower,
                 "source_chain": route_name[:50],
                 "destination_chain": "QIE",
-                "bridge_address": token_addr_lower if is_verified_bridge else None,
+                "bridge_address": bridge_address,
                 "bridge_chain_name": route_name[:50],
                 "height": tt.get("block_number") or 1,
                 "status": "confirmed",
@@ -506,17 +586,17 @@ class QIENodeManager:
                 "_source": "block",
             })
 
-            if len(normalized_list) >= limit:
+            if limit is not None and len(normalized_list) >= limit:
                 return normalized_list
 
         # Process general transactions (pending mempool, native QIE transfers, and verified contracts)
-        for item in tx_items:
+        # Include the matching native rows before unrelated items fill the page.
+        for item in [*mixed_parents.values(), *tx_items]:
             if not isinstance(item, dict):
                 continue
-            tx_hash = item.get("hash")
-            if not tx_hash or tx_hash in seen_base_hashes or tx_hash in seen_record_hashes:
+            tx_hash = canonical_evm_hash(item.get("hash") or "")
+            if not tx_hash or tx_hash in seen_record_hashes:
                 continue
-            seen_base_hashes.add(tx_hash)
             seen_record_hashes.add(tx_hash)
 
             from_obj = item.get("from") if isinstance(item.get("from"), dict) else {}
@@ -524,31 +604,7 @@ class QIENodeManager:
             sender = from_obj.get("hash") or "0x0000000000000000000000000000000000000000"
             receiver = to_obj.get("hash") or "0x0000000000000000000000000000000000000000"
 
-            raw_val = item.get("value")
-            value_qie = 0.0
-            try:
-                if raw_val is not None:
-                    value_qie = round(int(str(raw_val)) / 1e18, 6)
-            except (ValueError, TypeError):
-                value_qie = 0.0
-
-            asset_symbol = "QIE"
-            asset_address = None
-            if value_qie <= 0:
-                embedded_tts = item.get("token_transfers") or []
-                if isinstance(embedded_tts, list) and embedded_tts:
-                    first_tt = embedded_tts[0] if isinstance(embedded_tts[0], dict) else {}
-                    t_obj = first_tt.get("total") if isinstance(first_tt.get("total"), dict) else {}
-                    token = first_tt.get("token") or {}
-                    raw_decimals = t_obj.get("decimals", token.get("decimals"))
-                    dec = int(raw_decimals) if raw_decimals is not None else None
-                    if t_obj.get("value") is not None and dec is not None:
-                        try:
-                            value_qie = round(int(str(t_obj["value"])) / (10 ** dec), 6)
-                            asset_symbol = token.get("symbol")
-                            asset_address = token.get("address_hash") or token.get("address")
-                        except (ValueError, TypeError):
-                            pass
+            value_qie = _explorer_native_value(item)
 
             is_contract = bool(
                 to_obj.get("is_contract")
@@ -604,8 +660,8 @@ class QIENodeManager:
                 "sender": sender,
                 "receiver": receiver,
                 "value": value_qie,
-                "asset_symbol": asset_symbol,
-                "asset_address": asset_address,
+                "asset_symbol": "QIE",
+                "asset_address": None,
                 "source_chain": route_chain,
                 "destination_chain": "QIE",
                 "bridge_address": bridge_addr,
@@ -616,7 +672,7 @@ class QIENodeManager:
                 "_source": tx_source,
             })
 
-            if len(normalized_list) >= limit:
+            if limit is not None and len(normalized_list) >= limit:
                 break
 
         return normalized_list
@@ -1054,74 +1110,36 @@ class QIENodeManager:
         distinguishing an empty mempool (`available=True, transactions=[]`)
         from an unavailable provider (`available=False, transactions=[]`).
         """
-        pending_block = self.evm_rpc_call(
-            "eth_getBlockByNumber", ["pending", True], timeout=timeout
-        )
-        if isinstance(pending_block, dict):
-            txs = pending_block.get("transactions") or []
-            dict_txs = [tx for tx in txs if isinstance(tx, dict)]
-            if dict_txs:
-                status = {
-                    "available": True,
-                    "source": "pending_block",
-                    "transactions": dict_txs,
-                    "count": len(dict_txs),
-                }
-                self.last_evm_mempool_status = {
-                    "available": True,
-                    "source": "pending_block",
-                    "count": len(dict_txs),
-                }
-                return status
+        def result(source: str, transactions: List[Dict[str, Any]]) -> Dict[str, Any]:
+            status = {
+                "available": source != "unavailable",
+                "source": source,
+                "count": len(transactions),
+            }
+            self.last_evm_mempool_status = status
+            return {**status, "transactions": transactions}
+
+        block = self.evm_rpc_call("eth_getBlockByNumber", ["pending", True], timeout=timeout)
+        block_txs = block.get("transactions") if isinstance(block, dict) else None
+        if isinstance(block_txs, list):
+            pending = [tx for tx in block_txs if is_pending_evm_transaction(tx)]
+            if pending:
+                return result("pending_block", pending)
 
         txpool = self.evm_rpc_call("txpool_content", [], timeout=timeout)
-        if isinstance(txpool, dict):
-            pending_map = txpool.get("pending") or {}
-            flattened: List[Dict[str, Any]] = []
-            if isinstance(pending_map, dict):
-                for nonce_map in pending_map.values():
-                    if isinstance(nonce_map, dict):
-                        for tx in nonce_map.values():
-                            if isinstance(tx, dict):
-                                flattened.append(tx)
-            status = {
-                "available": True,
-                "source": "txpool",
-                "transactions": flattened,
-                "count": len(flattened),
-            }
-            self.last_evm_mempool_status = {
-                "available": True,
-                "source": "txpool",
-                "count": len(flattened),
-            }
-            return status
+        pending_map = txpool.get("pending") if isinstance(txpool, dict) else None
+        if isinstance(pending_map, dict):
+            pending = [
+                tx for nonce_map in pending_map.values() if isinstance(nonce_map, dict)
+                for tx in nonce_map.values() if is_pending_evm_transaction(tx)
+            ]
+            if pending or not pending_map:
+                return result("txpool", pending)
 
-        if isinstance(pending_block, dict):
-            status = {
-                "available": True,
-                "source": "pending_block",
-                "transactions": [],
-                "count": 0,
-            }
-            self.last_evm_mempool_status = {
-                "available": True,
-                "source": "pending_block",
-                "count": 0,
-            }
-            return status
-
-        self.last_evm_mempool_status = {
-            "available": False,
-            "source": "unavailable",
-            "count": 0,
-        }
-        return {
-            "available": False,
-            "source": "unavailable",
-            "transactions": [],
-            "count": 0,
-        }
+        # A mined-only response gives no information about mempool availability.
+        if block_txs == []:
+            return result("pending_block", [])
+        return result("unavailable", [])
 
     def get_evm_pending_transactions(self, timeout: int = 3) -> List[Dict[str, Any]]:
         """Fetch pending mempool transactions via standard EVM JSON-RPC."""

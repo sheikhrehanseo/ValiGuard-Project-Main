@@ -536,6 +536,67 @@ def test_cosmos_multimsg_detects_secondary_ibc_and_explorer_keeps_multiple_trans
     assert results[1]["hash"] == "0xsharedhash#log5"
 
 
+def _recv_packet(sender, relayer="qie1relayer"):
+    data = {"amount": "1000000", "denom": "uatom", "receiver": "qie1recipient"}
+    if sender:
+        data["sender"] = sender
+    packet = (
+        _pb_ld(2, b"transfer") + _pb_ld(3, b"channel-5")
+        + _pb_ld(4, b"transfer") + _pb_ld(5, b"channel-10")
+        + _pb_ld(6, json.dumps(data).encode())
+    )
+    recv = _pb_ld(1, packet) + _pb_ld(5, relayer.encode())
+    message = _pb_ld(1, b"/ibc.core.channel.v1.MsgRecvPacket") + _pb_ld(2, recv)
+    return base64.b64encode(_pb_ld(1, _pb_ld(1, message))).decode()
+
+
+@pytest.mark.parametrize("origin,expected", [("cosmos1origin", "cosmos1origin"), (None, "qie1relayer")])
+def test_ibc_recv_packet_uses_original_sender_with_signer_fallback(origin, expected):
+    from ingestion.worker import normalize_transaction
+
+    tx = normalize_transaction({"_raw_entry": _recv_packet(origin)})
+    assert (tx["sender"], tx["receiver"]) == (expected, "qie1recipient")
+    assert (tx["source_chain"], tx["destination_chain"]) == ("IBC (channel-5)", "QIE")
+
+
+def test_ibc_recv_packet_scores_watchlisted_origin_and_its_frequency(tmp_path):
+    from database.db import DatabaseConfig, DatabaseManager
+    from database.models import AnomalyDetection
+    from ingestion.worker import IngestionWorker
+    from ml.anomaly_model import AnomalyModel
+
+    db = DatabaseManager(DatabaseConfig(f"sqlite:///{tmp_path / 'recv.db'}"))
+    db.init_db()
+    model = AnomalyModel(str(BACKEND_DIR / "ml" / "models"))
+    model.flag_address("cosmos1origin")
+    ts = datetime(2026, 12, 9, 12)
+    model.hydrate_from_transactions([
+        SimpleNamespace(tx_hash=f"seed{i}", sender="qie1relayer", value=1000000,
+                        timestamp=ts - timedelta(seconds=i), asset_address="cosmos:uatom")
+        for i in range(1, 7)
+    ])
+    worker = IngestionWorker(node_manager=SimpleNamespace(), db_manager=db, anomaly_model=model)
+    event = worker.process_raw_transaction({
+        "_raw_entry": _recv_packet("cosmos1origin"), "timestamp": ts.isoformat(),
+    })
+    assert event["severity"] == "critical" and event["risk_score"] >= 85
+    assert event["alert_id"] is not None
+    with db.get_session() as session:
+        features = session.query(AnomalyDetection).one().features_used
+        assert features["flagged_wallet_match"] is True
+        assert features["frequency_deviation"] == -1  # First transfer from this origin.
+    db.engine.dispose()
+
+
+def test_outbound_ibc_sender_remains_unchanged():
+    from ingestion.worker import normalize_transaction
+
+    msg = {"@type": "/ibc.applications.transfer.v1.MsgTransfer", "sender": "qie1origin",
+           "signer": "qie1signer", "source_channel": "channel-3", "receiver": "cosmos1recipient"}
+    tx = normalize_transaction({"_raw_entry": {"msgs": [msg]}})
+    assert (tx["sender"], tx["destination_chain"]) == ("qie1origin", "IBC (channel-3)")
+
+
 def test_protobuf_ibc_decode_foreign_denom_and_delayed_receipt_reconciliation(tmp_path):
     from database.db import DatabaseConfig, DatabaseManager
     from database.models import Transaction, TransactionStatus

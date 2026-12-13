@@ -234,6 +234,229 @@ def test_token_metadata_preserves_zero_decimals(monkeypatch):
     assert (tx["value"], tx["asset_symbol"], tx["asset_address"]) == (123, "UNIT", "0xasset")
 
 
+@pytest.fixture
+def mixed_bridge(monkeypatch):
+    tx_hash = "0x" + "ab" * 32
+    sender, bridge, token = ("0x" + part * 20 for part in ("11", "22", "33"))
+    monkeypatch.setenv("VALIGUARD_BRIDGE_CONTRACTS", bridge)
+    timestamp = "2026-11-15T12:00:00Z"
+    rpc = {
+        "hash": tx_hash, "from": sender, "to": bridge, "chainId": "0x7c6",
+        "value": hex(50000 * 10**18), "blockNumber": "0x20", "timestamp": timestamp,
+        "status": "confirmed",
+    }
+    parent = {
+        "hash": tx_hash, "from": {"hash": sender}, "to": {"hash": bridge},
+        "value": str(50000 * 10**18), "block_number": 32, "timestamp": timestamp,
+    }
+    transfer = {
+        "transaction_hash": tx_hash, "log_index": 2,
+        "from": {"hash": bridge}, "to": {"hash": sender},
+        "token": {"symbol": "USDC", "address_hash": token, "decimals": 6},
+        "total": {"value": "1000000"}, "block_number": 32, "timestamp": timestamp,
+    }
+    parents, transfers = [], [transfer]
+
+    def get(url, **kwargs):
+        items = transfers if url.endswith("/token-transfers") else parents
+        return SimpleNamespace(ok=True, json=lambda: {"items": items})
+
+    monkeypatch.setattr("qie_node_manager.requests.get", get)
+    return SimpleNamespace(rpc=rpc, parent=parent, transfer=transfer, parents=parents,
+                           transfers=transfers, token=token, tx_hash=tx_hash)
+
+
+@pytest.mark.parametrize("source", ["separate", "embedded", "both"])
+@pytest.mark.parametrize("index,suffix", [(0, "#log0"), (None, "#tt0")])
+def test_explorer_keeps_native_and_token_movements(mixed_bridge, source, index, suffix):
+    case = mixed_bridge
+    case.transfer["log_index"] = index
+    case.parents.append(case.parent)
+    if source != "separate":
+        case.parent["token_transfers"] = [case.transfer]
+    if source == "embedded":
+        case.transfers.clear()
+    rows = QIENodeManager().get_explorer_recent_transactions()
+    assert len(rows) == 2
+    assert {row["hash"]: (row["asset_symbol"], row["value"]) for row in rows} == {
+        case.tx_hash: ("QIE", 50000), case.tx_hash + suffix: ("USDC", 1),
+    }
+
+
+def test_mixed_bridge_embedded_echo_without_index_is_not_another_transfer(mixed_bridge):
+    case = mixed_bridge
+    case.parent["token_transfers"] = [{**case.transfer, "log_index": None}]
+    case.parents.append(case.parent)
+    rows = QIENodeManager().get_explorer_recent_transactions()
+    assert {row["hash"] for row in rows} == {case.tx_hash, case.tx_hash + "#log2"}
+
+
+def test_mixed_bridge_reserves_parent_on_full_explorer_page(mixed_bridge):
+    case = mixed_bridge
+    case.parents.append(case.parent)
+    case.transfers.append({**case.transfer, "log_index": 3})
+    rows = QIENodeManager().get_explorer_recent_transactions(limit=2)
+    assert {row["hash"] for row in rows} == {case.tx_hash, case.tx_hash + "#log2"}
+
+
+@pytest.mark.parametrize("token_first", [True, False])
+def test_zero_native_call_keeps_token_only_parent(context, mixed_bridge, token_first):
+    _, db, _ = context
+    case = mixed_bridge
+    case.parents.append({**case.parent, "value": "0"})
+    node = QIENodeManager()
+    token, = node.get_explorer_recent_transactions()
+    rpc = {**case.rpc, "value": "0x0"}
+    worker = IngestionWorker(node_manager=node, db_manager=db, anomaly_model=FixedScoreModel())
+    for raw in ((token, rpc) if token_first else (rpc, token)):
+        worker.process_raw_transaction(raw)
+    with db.get_session() as session:
+        row = session.query(Transaction).one()
+        assert (row.tx_hash, row.asset_symbol, row.value) == (case.tx_hash, "USDC", 1)
+
+
+def test_mixed_bridge_replay_with_multiple_logs_and_case_variants(context, mixed_bridge):
+    app, db, _ = context
+    case = mixed_bridge
+    case.parent["hash"] = case.tx_hash.upper()
+    case.parents.append(case.parent)
+    case.transfers.append({**case.transfer, "log_index": 5, "total": {"value": "3000000"}})
+    worker = IngestionWorker(node_manager=QIENodeManager(), db_manager=db, anomaly_model=FixedScoreModel())
+    for raw in worker._fetch_explorer_recent_txs():
+        assert worker.process_raw_transaction(raw)
+    case.parents.clear()
+    case.transfers.reverse()
+    for raw in worker._fetch_explorer_recent_txs():
+        assert worker.process_raw_transaction(raw) is None
+    with db.get_session() as session:
+        assert {t.tx_hash: t.value for t in session.query(Transaction)} == {
+            case.tx_hash: 50000, case.tx_hash + "#log2": 1, case.tx_hash + "#log5": 3,
+        }
+        assert app._traffic_history(session, datetime(2026, 11, 15))[-1]["tx_count"] == 1
+
+
+def test_mixed_bridge_keeps_different_first_logs_across_explorer_pages(context, mixed_bridge):
+    _, db, _ = context
+    case = mixed_bridge
+    worker = IngestionWorker(node_manager=QIENodeManager(), db_manager=db, anomaly_model=FixedScoreModel())
+    for index in (2, 5):
+        case.transfer["log_index"] = index
+        row, = worker._fetch_explorer_recent_txs()
+        assert worker.process_raw_transaction(row)
+    worker.process_raw_transaction(case.rpc)
+    with db.get_session() as session:
+        assert {t.tx_hash for t in session.query(Transaction)} == {
+            case.tx_hash, case.tx_hash + "#log2", case.tx_hash + "#log5",
+        }
+
+
+@pytest.mark.parametrize("parent_first", [True, False])
+def test_mixed_bridge_replay_when_first_token_has_no_detection(context, mixed_bridge, parent_first):
+    _, db, _ = context
+    case = mixed_bridge
+    node = QIENodeManager()
+    worker = IngestionWorker(node_manager=node, db_manager=db, anomaly_model=UnavailableModel())
+    token, = node.get_explorer_recent_transactions()
+    original = worker.process_raw_transaction(token)
+    assert original["model_unavailable"]
+    case.parents.append(case.parent)
+    observations = node.get_explorer_recent_transactions()
+    for raw in (reversed(observations) if parent_first else observations):
+        worker.process_raw_transaction(raw)
+    for raw in observations:
+        assert worker.process_raw_transaction(raw) is None
+    with db.get_session() as session:
+        assert session.query(Transaction).count() == 2
+        assert session.get(Transaction, original["transaction_id"]).asset_symbol == "USDC"
+        assert session.query(Transaction).filter_by(tx_hash=case.tx_hash).one().value == 50000
+
+
+@pytest.mark.parametrize("explorer_first", [True, False], ids=["explorer-first", "rpc-first"])
+@pytest.mark.parametrize("log_index,suffix", [(2, "#log2"), (None, "#tt0")])
+def test_mixed_bridge_spike_survives_either_arrival_order(context, mixed_bridge, explorer_first, log_index, suffix):
+    from database.models import Alert, AnomalyDetection
+    from ml.anomaly_model import AnomalyModel
+
+    app, db, _ = context
+    case = mixed_bridge
+    case.transfer["log_index"] = log_index
+    model = AnomalyModel(str(Path(__file__).parent / "ml" / "models"))
+    day = datetime(2026, 11, 15)
+    model.hydrate_from_transactions([
+        SimpleNamespace(tx_hash=f"seed{i}", sender=f"user{i}", value=100,
+                        timestamp=day.replace(hour=11, minute=i), asset_symbol="QIE")
+        for i in range(25)
+    ])
+    node = QIENodeManager()
+    worker = IngestionWorker(node_manager=node, db_manager=db, anomaly_model=model)
+    token, = node.get_explorer_recent_transactions()
+    assert token["hash"] == case.tx_hash  # No native movement known to Explorer yet.
+    first, second = (token, case.rpc) if explorer_first else (case.rpc, token)
+    assert worker.process_raw_transaction(first)
+    assert worker.process_raw_transaction(second)
+    for raw in (token, case.rpc):
+        assert worker.process_raw_transaction(raw) is None
+    case.parents.append(case.parent)
+    for raw in node.get_explorer_recent_transactions():
+        assert worker.process_raw_transaction(raw) is None
+
+    with db.get_session() as session:
+        rows = {t.tx_hash: t for t in session.query(Transaction)}
+        assert set(rows) == {case.tx_hash, case.tx_hash + suffix}
+        native, usdc = rows[case.tx_hash], rows[case.tx_hash + suffix]
+        assert native.asset_symbol == "QIE" and native.value == pytest.approx(50000)
+        assert native.anomaly_score >= 80 and native.is_flagged
+        assert "500.0x volume spike" in native.anomalies[0].reason
+        assert (usdc.asset_symbol, usdc.value, usdc.asset_address) == ("USDC", 1, case.token)
+        assert usdc.anomaly_score is not None
+        assert session.query(AnomalyDetection).count() == 2
+        alert = session.query(Alert).filter_by(transaction_id=native.id).one()
+        assert alert.severity.value == "critical" and not alert.is_resolved
+        stats = app._traffic_history(session, day)[-1]
+        assert stats["tx_count"] == 1
+        assert stats["bridge_volume"] == pytest.approx(50000)
+        assert stats["total_volume"] == 50000
+    assert list(model._asset_extractors[case.token]._history_hashes) == [case.tx_hash + suffix]
+
+
+def test_mixed_bridge_keeps_existing_token_alert_across_restart(context, mixed_bridge):
+    from database.models import Alert, AnomalyDetection
+
+    _, db, _ = context
+    model = FixedScoreModel()
+    model.score_value = 85
+    case = mixed_bridge
+    node = QIENodeManager()
+    worker = IngestionWorker(node_manager=node, db_manager=db, anomaly_model=model)
+    token, = node.get_explorer_recent_transactions()
+    saved = worker.process_raw_transaction(token)
+    worker = IngestionWorker(node_manager=node, db_manager=db, anomaly_model=model)
+    model.score_value = 10
+    worker.process_raw_transaction(case.rpc)
+    with db.get_session() as session:
+        usdc = session.get(Transaction, saved["transaction_id"])
+        assert usdc.tx_hash == case.tx_hash + "#log2"
+        assert usdc.anomaly_score == 85
+        alert = session.query(Alert).one()
+        assert alert.id == saved["alert_id"] and alert.transaction_id == usdc.id
+        assert not alert.is_resolved
+        assert session.query(AnomalyDetection).filter_by(transaction_id=usdc.id).one().anomaly_score == 85
+
+
+def test_mixed_bridge_failed_parent_write_rolls_back_token_rename(context, mixed_bridge, monkeypatch):
+    _, db, _ = context
+    node = QIENodeManager()
+    worker = IngestionWorker(node_manager=node, db_manager=db, anomaly_model=FixedScoreModel())
+    token, = node.get_explorer_recent_transactions()
+    worker.process_raw_transaction(token)
+    monkeypatch.setattr(worker.anomaly_model, "score", Mock(side_effect=RuntimeError("forced failure")))
+    with pytest.raises(RuntimeError, match="forced failure"):
+        worker.process_raw_transaction(mixed_bridge.rpc)
+    with db.get_session() as session:
+        row = session.query(Transaction).one()
+        assert (row.tx_hash, row.asset_symbol) == (mixed_bridge.tx_hash, "USDC")
+
+
 def test_block_receipt_failure_is_persisted_as_failed(context):
     _, db, _ = context
     node = SimpleNamespace(

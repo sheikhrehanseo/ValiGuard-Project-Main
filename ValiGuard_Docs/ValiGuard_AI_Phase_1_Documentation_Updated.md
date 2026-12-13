@@ -14,21 +14,21 @@ Lahore, Pakistan
 
 ## Abstract
 
-ValiGuard AI gives QIE validators two views of a transfer: its execution state on the network and its risk relative to earlier activity. The worker reads pending and included transactions through the available Tendermint and EVM interfaces. It decodes movements, preserves unknown amounts and asset identities, and compares each observation with a rolling history for its asset. A trained Isolation Forest uses amount, sender frequency, and time of occurrence to produce a 0–100 risk score. A score of 40 or higher can open an alert while the transaction is still pending.
+ValiGuard AI helps QIE validators assess a transfer before settlement when a provider exposes pending activity. The worker monitors Tendermint and EVM mempools independently of block processing. It reconciles pending observations with execution results and separates native QIE transfers from token movements in the same transaction. A trained Isolation Forest evaluates the amount, sender activity and time of each movement against its asset history. The scoring service adjusts risk for traffic and wallet evidence on a 0–100 scale. A score of 40 or higher can trigger an alert.
 
-The Next.js dashboard brings node height and synchronization, validator voting power, bridge traffic, and the alert history into one view. It receives committed updates over Socket.IO. An operator can inspect the original trigger alongside the latest explanation after settlement or rescoring. Python tooling also prepares and starts a QIE node or checks a remote endpoint. Pre-settlement visibility depends on the provider exposing the pending transaction.
+The Next.js dashboard combines node health, feed availability, validator voting power, bridge traffic and alert history. Signed-in reviewers can inspect a movement’s recorded status changes, the historical reference used at scoring time and the reason an alert opened. The console distinguishes manual reports from model alerts and displays the current model assessment separately. Python tooling prepares a self-hosted QIE node or checks an existing endpoint.
 
 ---
 
 ## Area of Project
 
-The project falls under the areas of Artificial Intelligence, Blockchain Technology, Web Application, Cybersecurity.
+The project combines blockchain monitoring, machine learning, cybersecurity and web application development.
 
 ## Technologies Used
 
 The API uses Python, Flask, Pydantic, Flask-SocketIO, PyJWT, and eth-account. SQLAlchemy manages sessions for PostgreSQL or SQLite, and Alembic versions the schema. NumPy and scikit-learn support feature extraction and Isolation Forest inference. The training pipeline uses the Python CSV module for dataset export and joblib for model artifacts.
 
-The console uses Next.js 16, React 19, Tailwind CSS 4, ethers v6, Socket.IO Client 4, and Chart.js 4 with react-chartjs-2. Python and Bash support QIE Network V3 node setup. Tendermint RPC, EVM JSON-RPC, and supplementary explorer and Cosmos REST data supply telemetry. Nginx configuration is provided for reverse proxying.
+The `new_frontend` console uses Next.js 16, React 19, Tailwind CSS 4, ethers v6, Socket.IO Client 4, Chart.js 4 with react-chartjs-2, and Lucide icons. Python and Bash support QIE Network V3 node setup. Tendermint RPC supplies chain data, EVM JSON-RPC provides compatible execution and transaction interfaces, and explorer and Cosmos REST sources supplement coverage. Next.js rewrites and Nginx support same-origin access to the API and live feed.
 
 ---
 
@@ -38,7 +38,7 @@ The console uses Next.js 16, React 19, Tailwind CSS 4, ethers v6, Socket.IO Clie
 
 Cross-chain bridges move assets and messages between networks. A valid signature establishes who authorized a transaction. It gives a validator little context about whether the amount, sender activity, or route is unusual. The proposal cites the Ronin and Wormhole incidents as motivation for giving validators that context before final settlement when pending data is available.
 
-ValiGuard AI observes the QIE side of this process. A single transaction can contain several asset movements. The monitor keeps their quantities and units distinct and tracks the execution outcome as more evidence arrives.
+ValiGuard AI observes the QIE side of a transfer. One blockchain transaction can carry native QIE and several ERC-20 payouts. The monitor preserves each movement’s amount and asset, then reconciles repeat observations from the mempool, block, receipt and explorer. This lets a reviewer inspect a single payout while the traffic chart counts its parent transaction once.
 
 ### 1.2 Purpose
 
@@ -46,7 +46,7 @@ The project gives a validator an early warning and an explanation they can inspe
 
 ### 1.3 Objective
 
-1. Monitor QIE mainnet bridge activity through pending and block data, subject to the interfaces exposed by the provider.
+1. Target coverage of all QIE mainnet bridge activity. Monitor both pending and included transactions and expose gaps in provider support so reviewers can assess coverage.
 2. Estimate risk on a 0–100 scale from volume, frequency, and temporal deviations. The proposal sets an inference target below 100 ms per transaction.
 3. Present node health, sync status, voting power, live risk events, and bridge traffic in one validator dashboard.
 4. Automate QIE V3 node setup and synchronization checks through Python, with deployment paths for supported hosts.
@@ -59,10 +59,10 @@ ValiGuard AI addresses the QIE validator's workflow by combining node setup, net
 
 ### 1.5 Proposed Solution
 
-1. **Network observation.** The worker polls the QIE node through supported Tendermint and EVM methods. On the public QIE gateway it also reads recent explorer transactions. It distinguishes native transfers, token movements, contract interactions, and identified bridge routes.
-2. **Risk assessment.** The scorer evaluates six model inputs against per-asset history, adjusts the risk for traffic conditions, and includes high-volume and flagged-wallet evidence in its explanation.
+1. **Network observation.** Independent readers sample the enabled Tendermint and EVM mempools while a chain loop handles blocks, receipts, registry synchronization and recovery. The public QIE gateway also uses explorer snapshots. Matching by movement identity prevents an overlapping source from counting the same payout twice.
+2. **Risk assessment.** The scorer uses six inputs and a separate rolling history for each asset. It records the amount comparison, sender activity, time, traffic adjustment and watchlist evidence available at inference.
 3. **Operations and persistence.** Python manages node deployment or remote sync checks. Flask serves status and history. SQLAlchemy commits each scoring result and any associated alert before the application publishes it.
-4. **Operator review.** The dashboard shows current activity through Socket.IO and queries persisted history through REST. A validator can trace an alert to its movement, original trigger, current score, and resolution.
+4. **Operator review.** The console combines committed Socket.IO updates with REST history. Reviewers can pause the visible transaction list, inspect a movement’s stored evidence and open the alerts linked to that movement. Operators can resolve individual reports or a selection of open alerts.
 
 ---
 
@@ -88,10 +88,10 @@ Ultimately, this specification ensures that the implemented system faithfully ex
 **In-Scope Functionalities:**
 
 1. Configure a QIE V3 node, start it where requested, and check sync against the deployed instance. A remote target verifies an existing endpoint.
-2. Observe QIE mainnet mempool and block activity, decode supported EVM, Cosmos, and IBC movements, and track their asset, route, and execution status. Pending coverage depends on provider support.
+2. Monitor the available QIE mainnet mempools and blocks, decode supported Cosmos, IBC and EVM movements, and reconcile execution results with pending records. Keep native value and individual ERC-20 transfer logs distinct.
 3. Assess each ingested movement using a trained detector, asset-specific baselines, and a 0–100 score. Retain newly unscored observations for recovery when inference is unavailable.
-4. Create Medium, High, or Critical alerts, retain the first trigger reason, and expose the review and resolution history.
-5. Combine node telemetry, live transactions, risk distribution, and bridge traffic in a responsive console. Separate settled native QIE bridge volume from total observed native volume and token quantities.
+4. Generate Medium, High or Critical alerts, accept authenticated manual reports and preserve each alert’s trigger independently of subsequent model assessments. Support exact and filtered history queries and operator resolution.
+5. Combine source health, live movements, observed execution states, inference timing, risk distribution and bridge traffic in a responsive console. Report settled native QIE bridge volume, observed native network volume and token quantities separately.
 6. Persist bridge and validator records, transactions, detections, and alerts in a relational database.
 
 **Out-of-Scope Functionalities:**
@@ -106,18 +106,20 @@ Autonomous transaction blocking or reversal, formal smart-contract verification,
 | :--- | :--- |
 | **AI** | Artificial Intelligence. |
 | **API** | Application Programming Interface. |
-| **Aqie** | Native QIE base denomination. 10¹⁸ aqie equal 1 QIE. Stored movement amounts carry their own asset identity. |
+| **aqie** | Native QIE base denomination. 10¹⁸ aqie equal 1 QIE. Token amounts use the token’s own decimal precision. |
 | **CLI** | Command Line Interface. |
 | **CORS** | Cross-Origin Resource Sharing. |
 | **DeFi** | Decentralized Finance. |
+| **ERC-20** | Ethereum token interface whose standard `Transfer` logs identify individual token movements. |
 | **EVM** | Ethereum Virtual Machine. |
+| **IBC** | Inter-Blockchain Communication protocol. The worker decodes supported packet and transfer messages. |
 | **JSON** | JavaScript Object Notation. |
 | **JWT** | JSON Web Token. |
 | **ML** | Machine Learning. |
 | **ORM** | Object-Relational Mapping. |
 | **RPC** | Remote Procedure Call. The worker polls Tendermint and EVM interfaces for observations and execution evidence. |
 | **SPA** | Single-page application. The validator console changes views and consumes JSON and Socket.IO data in the browser. |
-| **TVL** | Total value locked. The console’s settled bridge volume measures transfers over a period, a different quantity from the assets locked at a point in time. |
+| **TVL** | Total value locked. The console measures settled bridge transfers over a period. TVL measures assets locked at a point in time. |
 | **TPS** | Transactions Per Second. |
 | **WSL** | Windows Subsystem for Linux. |
 
@@ -126,15 +128,16 @@ Autonomous transaction blocking or reversal, formal smart-contract verification,
 | Term | Definition |
 | :--- | :--- |
 | **Anomaly Detection** | Comparing an observation with historical behavior and contextual signals to surface transfers for review. |
-| **Baseline** | The established historical pattern of normal transaction behavior (volume, frequency, temporal patterns) against which the AI Intelligence Core measures current transactions to compute deviation. |
+| **Baseline** | Earlier observations for the same asset. The displayed amount reference uses the median of 1–9 prior positive values and the configured percentile from 10 onward. With no earlier positive values, the dashboard reports that absence. |
 | **Blockchain Bridge** | A protocol connecting two economically and technologically separate blockchains to enable the transfer of assets and data across distinct networks. |
 | **Consensus** | The mechanism by which a decentralized network agrees on the current state of the blockchain. The validator node participates in this process. |
 | **False Positive** | An error in data evaluation where the ML model incorrectly flags a normal, legitimate transaction as anomalous. |
 | **Inference** | The process of using a trained machine learning model to make a prediction (calculate a risk score) on new, unseen transaction data. |
 | **Isolation Forest** | An unsupervised machine learning algorithm used for anomaly detection. It isolates anomalies by randomly selecting a feature and selecting a split value between the maximum and minimum values of that feature. |
-| **Mempool** | The waiting area for pending transactions before they are validated and added to a block. ValiGuard AI monitors this for preemptive threat detection. |
+| **Mempool** | A provider’s view of transactions awaiting inclusion. A successful read with zero pending entries is different from an unavailable feed. |
+| **Movement** | An individual transfer or decoded message stored in `transactions`. A single parent transaction can produce multiple movement rows with different IDs. |
 | **Node Orchestration** | The automated management of the lifecycle of a blockchain node, including installation, configuration, initialization, and synchronization. |
-| **Qied** | The specific command-line binary (daemon) for the QIE Network V3 blockchain client. |
+| **qied** | The QIE Network V3 node daemon and command-line client. |
 | **Risk Score** | An integer from 0 to 100 at inference, expressing relative risk. A missing score denotes unavailable inference. |
 | **Semantic Visibility** | The capacity of a system to understand the context, intent, and risk profile of a transaction, beyond its mathematical cryptographic validity. |
 | **Syntactic Validation** | The mathematical verification of cryptographic signatures on a blockchain, ensuring the transaction format is correct without assessing the intent of the transaction. |
@@ -148,13 +151,13 @@ This section provides a high-level perspective of the ValiGuard AI system, outli
 
 #### 2.2.1 Product Perspective
 
-The platform runs off-chain. A Flask process hosts the API, authenticated Socket.IO room, and optional background ingestion worker. The worker uses a node manager to read network data and writes through the same scoring and persistence functions used by API ingestion. The Next.js console combines public node status with authenticated analytics and alert history.
+The platform runs off-chain. Flask serves public health, authenticated history and analytics, and a JWT-protected Socket.IO room. The optional worker and API ingestion routes share the scoring and persistence functions. A configured webhook can receive committed alert notifications. The Next.js application displays live data and queries stored evidence on demand.
 
 The setup CLI runs independently of the dashboard. PostgreSQL is the proposal's primary database. The application uses file-backed SQLite by default when a database URL is absent.
 
 #### 2.2.2 Product Functions
 
-The system configures and checks validator nodes, polls supported data sources, normalizes movements, and scores them against per-asset baselines. It records a detection for each successfully scored movement and opens an alert at Medium or above. The console displays recent transfers, network and bridge traffic, risk distribution, validator statistics, and a searchable alert history.
+The system configures nodes, checks sync, monitors provider availability and reconciles movements. A successful assessment creates or updates a detection. Crossing the Medium threshold can open an automatic alert. Manual reports have their own IDs and review state. The console combines the live feed, movement details, risk and latency charts, validator statistics and searchable history. **Profile** shows session permissions, **QIE news** presents built-in articles, and **Contact support** opens `/contact`.
 
 #### 2.2.3 User Characteristics
 
@@ -163,24 +166,24 @@ A validator operator configures node access and reviews live telemetry. An authe
 #### 2.2.4 Constraints
 
 1. The native setup check requires at least two CPU cores, 4 GiB total RAM, and 100 GiB free disk. Deployment also depends on a compatible binary and usable genesis configuration. WSL startup expects an initialized Linux installation.
-2. RPC access determines coverage. A reachable endpoint can lack a mempool or sync method. An empty supported mempool and an unavailable feed have different meanings.
-3. Before-settlement review requires a pending observation. An opaque payload may leave the parties, amount, asset, or route unknown. A missing EVM execution receipt can leave an included movement pending.
+2. Each endpoint exposes a different set of RPC methods. A mined-only response to a pending-block request cannot establish mempool visibility. Without a saved checkpoint the worker starts at the current chain height, so initial startup does not reconstruct all historical blocks.
+3. Early review depends on a pending observation. Opaque messages may lack decoded parties, units or amounts. A missing execution result can leave a movement pending. A missing token decimal count leaves its quantity unknown until better evidence arrives.
 4. Risk assessment is advisory. Operators review alerts off-chain. Syncing a node alone does not establish its stake or voting power.
 
 #### 2.2.5 Assumptions and Dependencies
 
 - Live monitoring depends on reachable QIE endpoints and the methods they expose. Explorer and registry data may supplement the RPC feeds.
-- Scoring depends on a loadable trained detector. At worker startup, the app can hydrate rolling histories from up to 1,000 recent stored transactions in chronological order. With little history the extractor uses its cold-start rules.
+- When background services start, the application can seed per-asset histories from up to 1,000 recent database rows in chronological order before launching the worker. Runtime extractors use bounded histories and compare the current amount only with earlier positive values available for that asset. Live scoring requires a loaded detector.
 - The browser uses a compatible wallet for real sign-in. The build can explicitly enable a local demo signer. Server authorization determines a wallet's resolution privileges.
-- A writable database is required for durable audit records. Saved checkpoints allow supported feeds to resume after a restart when a checkpoint path is in use.
+- Durable audit records require a writable database. When enabled, `VALIGUARD_CHECKPOINT_PATH` holds separate Tendermint and EVM heights keyed by database. The worker resumes from the height after the last completed block and can replay an interrupted block.
 
 #### 2.2.6 Apportioning of Requirements
 
 **Phase 1 (Foundational Architecture & Orchestration).** The schema, migrations, Flask API, deployment CLI, and wallet-enabled Next.js console are present. Node deployment and validator registration have distinct prerequisites and outcomes.
 
-**Phase 2 (AI Intelligence Core & Real-Time Telemetry Integration).** The current code already implements the trained Isolation Forest, real mempool and block ingestion, receipt reconciliation, JWT authentication, Socket.IO events, asset-aware analytics, and alert review. The launcher selects live ingestion by default. Its explicit demo mode uses a separate database and disables the live worker.
+**Phase 2 (AI Intelligence Core & Real-Time Telemetry Integration).** The implementation includes trained Isolation Forest inference, concurrent pending feeds, receipt and explorer reconciliation, authenticated Socket.IO updates and alert investigation. The live launcher enables ingestion by default. Explicit demo mode uses a separate database, disables live ingestion and checkpointing, and presents sample activity. The optional HTTP simulator runs only with `--demo --simulate`.
 
-The proposal's network coverage, congestion tolerance, and latency objectives remain acceptance criteria. The recorded inference benchmark is described in NFR-01. Production end-to-end timing and sustained load require deployment measurements. A graph-detector adapter defines an extension point for a future trained implementation.
+The proposal’s coverage, congestion and latency objectives remain acceptance criteria. Model version `20261202_124314` was trained on 24,000 chronologically earlier examples. Evaluation on 6,000 held-out normal examples and 1,500 QIE-calibrated synthetic anomalies yielded 99.05% accuracy, 95.48% precision, 100% recall and 71 false positives. The recorded 13.165 ms mean measures `predict` and `decision_function` on individual feature vectors during evaluation. NFR-01 describes the separate live measurements. Production end-to-end timing and sustained load still require deployment measurements.
 
 ### 2.3 Specific Requirements
 
@@ -191,50 +194,50 @@ This section details the precise functional and non-functional requirements of t
 **Node Orchestration and Management**
 *   **FR-01:** Provide Python orchestration through `QIESetupManager.run_full_setup`. Native setup checks resources, obtains and installs `qied`, and validates the binary and configuration.
 *   **FR-02:** Apply the moniker, chain ID, node home, peer/seed settings, ports, and genesis for the selected deployment. Docker setup generates container configuration. WSL can start an initialized node. Remote verification queries an existing endpoint.
-*   **FR-03:** Report height and catching-up state through `GET /api/v1/qie/node/status`. Use Tendermint `status` or supported EVM telemetry. Expose an unknown sync state when the provider cannot establish it.
+*   **FR-03:** Return node reachability, height and sync evidence from `GET /api/v1/qie/node/status`. Report unknown sync when the provider cannot establish it. Include `model_loaded` and the worker’s `feed_health` for `tendermint_mempool`, `evm_mempool` and `evm_receipts` when available.
 
 **Transaction Ingestion and Processing**
-*   **FR-04:** Continuously observe pending and included QIE movements. Read Tendermint `unconfirmed_txs` and `block`, and EVM pending blocks or `txpool_content` plus numbered blocks. Reconcile execution through receipts or matching Tendermint results. Supplement the public gateway with explorer data.
-*   **FR-05:** Normalize movement identity (`tx_hash`), `source_chain`, `destination_chain`, `sender`, `receiver`, `value`, `asset_symbol`, and `asset_address`. Preserve missing information and distinguish native, ERC-20, IBC, and generic contract activity.
-*   **FR-06:** Persist observations in SQLAlchemy sessions using PostgreSQL or SQLite. On repeated observations, update the existing movement by hash when status or asset evidence changes. Keep durable detection and alert records for audit.
+*   **FR-04:** Sample Tendermint `unconfirmed_txs` and EVM `eth_getBlockByNumber` with the `pending` tag independently. Filter out mined records and fall back to the pending section of `txpool_content` when needed. Use numbered blocks, execution results, EVM receipts and available explorer data to reconcile observations.
+*   **FR-05:** Normalize `tx_hash`, source and destination chains, parties, value and asset identity per movement. Decode supported Cosmos and IBC messages and expand successful EVM receipts into distinct ERC-20 transfers. Keep a nonzero native payment alongside its token payouts. Preserve unknown quantities.
+*   **FR-06:** Match overlapping feeds to the same movement. Accept execution changes and richer asset data, skip repeat observations and prevent late pending data from overwriting a settled outcome. Commit the movement, detection and any alert together before publishing. Preserve row IDs and dependent records if a token movement needs a new hash suffix.
 
 **Anomaly Detection and Alerting**
-*   **FR-07:** Evaluate normalized observations through `AnomalyModel` and the selected detector. The default `IsolationForestDetector` uses a trained scikit-learn model. Baselines are partitioned by asset and use prior observations.
-*   **FR-08:** Produce a 0–100 risk score from normalized value, sender frequency deviation, and cyclic UTC hour and weekday features, with traffic sensitivity and watchlist evidence. Store a new transaction as unscored if inference fails. Revisit unscored rows when the model is available.
-*   **FR-09:** Create an anomaly alert when a scored movement first qualifies at 40 or above. Update an existing open alert on rescore. If the score falls below 40, resolve it and retain its last alerting tier. Keep a resolved alert closed on later automatic rescoring.
+*   **FR-07:** Evaluate movements through `AnomalyModel` and the selected detector. The default `IsolationForestDetector` uses the trained scikit-learn forest. Partition extractors by lowercased asset address or by native symbol. Exclude the current movement and future observations from the amount and sender comparisons.
+*   **FR-08:** Derive a 0–100 score from normalized amount, sender frequency deviation, cyclic UTC hour and weekday inputs, traffic sensitivity and watchlist evidence. If inference fails, keep an earlier valid score or store a new movement as unscored. Revisit unscored movements when the detector is ready.
+*   **FR-09:** Open an automatic alert on the first qualifying score of 40 or more. Update the linked open alert on rescore and auto-resolve it below 40 while retaining the last alerting tier. A resolved automatic alert stays closed. Authenticated manual reports through `POST /api/v1/bridge/alert` retain independent reasons and resolution states.
 *   **FR-10:** Use Low for scores below 40, Medium from 40 to below 60, High from 60 to below 80, and Critical from 80 through 100. All scored tiers receive a detection. Medium, High, and Critical qualify for alerts.
-*   **FR-11:** Store the current reason, confidence, feature evidence, and model version with the detection. Preserve the first alert-triggering reason and score across subsequent evaluations so an auditor can reconstruct why the alert opened.
+*   **FR-11:** Retain current risk, confidence, reason, model version and feature evidence. Record the first qualifying trigger’s score, severity and reason, the automatic alert ID, and available volume and status evidence in `features_used`. Preserve the trigger when the assessment changes.
 
 **Dashboard Visualization and Interaction**
-*   **FR-12:** Show authenticated users a color-coded, paginated transaction feed. Read stored transactions through `/api/v1/bridge/history` and refresh the feed on committed Socket.IO events. Represent unavailable scores explicitly.
-*   **FR-13:** Show node reachability, sync state, height, and validator activity. Validator statistics give voting-power percentages from chain data where available and identify the database stake-share fallback. Unknown uptime remains nullable.
-*   **FR-14:** Present seven daily traffic buckets, risk-tier counts, and route analytics. Distinguish parent transactions from movement rows and confirmed native QIE bridge volume from observed native network volume. Display other assets with their own units.
-*   **FR-15:** Allow authenticated users to query `/api/v1/alerts` by severity, resolution, creation-date range, and partial hash, with pagination. Return the original and current reasons. Allow authorized operators to resolve one or multiple alerts.
+*   **FR-12:** Serve the live console’s 15-row pages through `GET /api/v1/bridge/history` with `sort=recent`. Merge committed events by movement identity. Pause only the visible list, count new arrivals and resume with current data. Show observed status changes and unscored records. Fetch a selected movement’s saved evidence using `transaction_id`.
+*   **FR-13:** Show node reachability, sync, height, both mempool feeds, EVM receipt health, socket transport and model availability. Display voting power from chain data when available and otherwise from the stake-share fallback, returning the source flag in the validator API while omitting the internal source label from the console. Preserve unknown uptime.
+*   **FR-14:** Show seven daily traffic buckets, severity counts, route analytics and measured inference times. Count parent transactions separately from movement rows. Distinguish confirmed native bridge volume from observed network volume. Show asset units and expose registered EVM contract addresses for copying.
+*   **FR-15:** Query `GET /api/v1/alerts` by exact alert or movement ID, severity, resolution, creation dates or partial hash, returning each alert’s origin (`automatic`, `manual` or `unknown`), trigger and latest model assessment. Distinguish automatic triggers from manual or unidentified reports in the console and show the latest model assessment when it differs. Restrict single and bulk resolution to authorized operators.
 
 #### 2.3.2 Non-functional Requirements
 
 **Performance**
-*   **NFR-01:** Target less than 100 ms for inference on a single transaction. The saved evaluation for model `20261202_124314` reports 13.165 ms mean inference with a chronological split and QIE-calibrated synthetic anomalies. This measures model evaluation. The proposal also targets sub-100 ms live-feed delivery. The console measures elapsed time from the event’s `emitted_at_ms` separately from `inference_latency_ms`. Polling, commit time, and browser rendering also contribute to the time from network observation to display.
-*   **NFR-02:** Target an initial dashboard load within two seconds under normal conditions. The console fetches public status separately and requests protected datasets in parallel. This target needs a timed browser run in the deployment environment.
-*   **NFR-03:** Target at least 100 requests per second under concurrent load without response-time degradation. The configured Nginx request limit is an admission setting. Sustained application throughput requires a load measurement.
+*   **NFR-01:** The proposal targets under 100 ms per inference and under 100 ms for live-feed delivery. The Analytics panel summarizes the most recent 100 valid `inference_latency_ms` samples from scored `new_transaction` events in the session. It shows latest, mean, 95th percentile, maximum and the count at or above 100 ms. Demo data supplies no live samples. For `new_transaction` and `new_alert` delivered over WebSocket, the console uses browser time minus `emitted_at_ms` when nonnegative. That comparison depends on clock alignment and excludes earlier polling and database work.
+*   **NFR-02:** Use two seconds as the local design target for initial dashboard load. The console requests public status independently and loads protected history and analytics concurrently after authentication. Deployment timing is required to assess the target.
+*   **NFR-03:** Treat 100 requests per second as a local throughput test target. The Nginx rate limit controls admission. Application capacity and response times under sustained concurrency require a load test.
 
 **Scalability**
-*   **NFR-04:** Handle congestion with a background polling thread, bounded block catch-up, bounded parallel fetches, checkpointing where enabled, and retries. PostgreSQL uses a pool of 20 connections with up to 40 overflow connections. File-backed SQLite configures WAL.
+*   **NFR-04:** Keep eligible mempool readers independent of the block and registry loop. The default polling interval is 2.5 seconds with failure backoff capped at 10 seconds. Process up to 100 heights per chain per catch-up pass. Fetch receipts with up to eight workers and serialize the movement check, write and publication within the ingestion worker. PostgreSQL uses a pool of 20 connections with up to 40 overflow connections. File-backed SQLite uses WAL.
 
 **Usability**
-*   **NFR-05:** Provide responsive navigation, charts, and history tables or cards at desktop and smaller screen widths.
-*   **NFR-06:** Pair risk colors with text labels and icons. The console uses emerald for normal, yellow for Medium, orange for High, and red for Critical. Show explicit model and node availability indicators.
+*   **NFR-05:** At widths of at least 768 px, the button beside the ValiGuard logo collapses the sidebar to a 64 px rail with accessible navigation icons, an expand control and a sun or moon theme switch. The console restores `valiguard_theme` and `valiguard_desktop_sidebar` from local storage when available. Smaller screens use a temporary drawer that closes on selection, backdrop click or Escape.
+*   **NFR-06:** Pair severity colors with text and icons. Label Low as Normal where appropriate. Distinguish unscored observations, unknown sync, an empty monitored mempool, degraded receipts and unavailable sources. Indicate whether updates arrive over WebSocket, Socket.IO polling or periodic API reads.
 
 **Compatibility**
-*   **NFR-07:** Support QIE Network V3, Tendermint RPC, standard EVM JSON-RPC, and EIP-191 wallet signing. Select interfaces according to the configured endpoint's capabilities.
-*   **NFR-08:** Expose JSON REST requests and responses under `/api/v1`. Use Socket.IO on `/socket.io/` for dashboard events. Both are reachable through the configured proxy.
+*   **NFR-07:** Support QIE Network V3, Tendermint RPC, standard EVM JSON-RPC and EIP-191 wallet signing. Select the configured RPC protocol independently of the port. Preserve unknown sync or source state when a method supplies insufficient evidence.
+*   **NFR-08:** Expose JSON REST routes under `/api/v1` and health at `/health`. Use `/socket.io/` for `new_transaction`, `new_anomaly`, `new_alert`, `alert_resolved` and `node_status`. A configured alert webhook receives asynchronous HTTP notifications.
 
 **Modularity and Maintainability**
-*   **NFR-09:** Keep inference swappable through `BaseAnomalyDetector` and the detector registry selected by `VALIGUARD_ML_DETECTOR`. Isolation Forest is the operational default. The graph adapter is an extension point.
+*   **NFR-09:** Select a registered `BaseAnomalyDetector` through `VALIGUARD_ML_DETECTOR`. The default `isolation_forest` implementation caches fitted tree depths for compatible single-row predictions and falls back to scikit-learn’s `decision_function`. `GraphDetectorAdapter` is registered as `gnn` for future detector integration.
 *   **NFR-10:** Version schema changes through SQLAlchemy and Alembic. Migrations cover shared severity, nullable raw fields, and transaction asset identity. The asset backfill labels only known native legacy rows.
 
 **Security**
-*   **NFR-11:** Protect private REST routes with an HS256 bearer JWT issued after EIP-191 verification. Check the JWT on Socket.IO connect and operator authorization on alert resolution. Public node status and health are available without wallet sign-in.
+*   **NFR-11:** Verify the EIP-191 challenge before issuing a 24-hour HS256 JWT. Require it on protected REST routes and Socket.IO connection. Disconnect expired sessions before broadcasts. Check `VALIGUARD_OPERATOR_WALLETS` on resolution. An empty allowlist denies operator access in production or when `VALIGUARD_REQUIRE_OPERATOR_ALLOWLIST` enables strict mode and permits authenticated wallets in ordinary local development.
 *   **NFR-12:** Apply a per-process sliding 60-second window keyed by the remote address on decorated API routes. `VALIGUARD_RATE_LIMIT` defaults to 1,000 requests per minute. Excess requests return HTTP 429. The production Nginx configuration independently limits `/api` to 100 requests per second per address with a burst of 20.
 
 ---
@@ -262,17 +265,18 @@ This chapter defines the behavioral requirements of the ValiGuard AI system thro
 | **Primary Actor** | Validator operator or auditor |
 | **Secondary Actor** | Browser signer, Flask auth routes, and `NonceStore` |
 | **Pre-Condition** | The API is reachable. A compatible signer is available. The explicitly enabled demo signer uses the same backend challenge. |
-| **Post-Condition** | The browser stores a 24-hour bearer token. `/api/v1/auth/me` identifies the wallet and reports operator privileges. |
-| **Basic Flow** | 1. Request accounts and `POST /api/v1/auth/request-nonce` with `address`. Sign the returned message using ethers `signMessage`.<br>2. `POST /api/v1/auth/verify` sends `address`, `nonce`, and `signature`. The server consumes the five-minute challenge and checks the recovered signer against its stored message. An expired challenge or invalid signature returns 401. A valid JWT authenticates protected REST calls and the Socket.IO handshake. |
+| **Post-Condition** | The browser stores the 24-hour bearer JWT in local storage. `GET /api/v1/auth/me` reports the wallet, expiry and operator status. Socket.IO accepts a valid `auth.token` into the `dashboard` room. |
+| **Basic Flow** | 1. Request a wallet address and send `POST /api/v1/auth/request-nonce` with `address`. Sign the issued message with ethers `signMessage`.<br>2. Send `address`, `nonce` and `signature` to `POST /api/v1/auth/verify`. The server consumes the five-minute challenge before verifying its stored EIP-191 message. Malformed input returns 400. A rejected or expired challenge or an invalid signature returns 401.<br>3. Use the JWT for protected requests. With wallet context available, concurrent 401 responses share one reauthentication attempt and each request can retry once. |
 
 ```mermaid
 flowchart LR
     User["Wallet holder"] --> Login(["Connect wallet"])
-    Login --> Issue(["Request one-time message"])
+    Login --> Issue(["POST /api/v1/auth/request-nonce"])
     Issue --> Sign(["Sign issued message"])
-    Sign --> Verify(["Verify nonce and signer"])
-    Verify --> Session(["Read identity and join live feed"])
-    Verify --> Retry(["Request a fresh challenge on rejection"])
+    Sign --> Verify(["POST /api/v1/auth/verify"])
+    Verify -->|valid| Session(["GET /api/v1/auth/me and join dashboard room"])
+    Verify -->|rejected| Retry(["Request a fresh challenge"])
+    Retry --> Issue
 ```
 
 **Table 3.2: Use Case Scenario: Automate Validator Node Setup**
@@ -285,15 +289,16 @@ flowchart LR
 | **Secondary Actor** | `QIESetupManager`, `QIENodeManager`, and the selected host or endpoint |
 | **Pre-Condition** | Choose a target, moniker, chain ID, and endpoints. Native setup requires host resources, a working binary source, and usable genesis data. |
 | **Post-Condition** | The setup report records the target, local deployment indicator, and sync result when checked. Validator registration requires separate staking and chain confirmation. |
-| **Basic Flow** | 1. Invoke `python backend/qie_setup_manager.py setup` with the selected options. `--dry-run` previews the selected target. `--no-start` and `--no-wait-sync` control local execution.<br>2. Native setup checks resources, installs and configures `qied`, initializes genesis, and validates the setup. Docker generates deployment files. WSL expects initialized files. When enabled, start the self-hosted node and check loopback sync. A remote target probes its configured endpoint. Report unknown sync or timeout when the check cannot establish completion. |
+| **Basic Flow** | 1. Run `python backend/qie_setup_manager.py setup` and select `--target auto`, `local`, `docker`, `wsl` or `remote`. Use `--dry-run` to preview the resolved target. Native setup validates resources, installs `qied`, configures the node and initializes genesis. Docker generates deployment files. WSL expects initialized node files.<br>2. For self-hosted targets, start the node unless `--no-start` is set and verify loopback sync when waiting is enabled. A remote target checks the configured endpoint. `--no-wait-sync` skips the bounded wait. The default setup wait allows 12 attempts at five-second intervals. |
 
 ```mermaid
 flowchart LR
     User["Validator operator"] --> Setup(["Choose target and setup options"])
-    Setup --> Preview(["Preview plan"])
+    Setup -->|dry run| Preview(["Preview selected target and stop"])
     Setup --> Local(["Prepare native, Docker, or WSL node"])
     Setup --> Remote(["Verify remote endpoint"])
-    Local --> Loop(["Check deployed node over loopback"])
+    Local -->|start and wait enabled| Loop(["Check deployed node over loopback"])
+    Local -->|preparation or start only| Report
     Loop --> Report(["Review setup and sync result"])
     Remote --> Report
 ```
@@ -307,17 +312,21 @@ flowchart LR
 | **Primary Actor** | Background ingestion worker |
 | **Secondary Actor** | QIE RPC and explorer providers, detector, and relational database |
 | **Pre-Condition** | The live worker is enabled and has a writable database. Each source contributes only the data it exposes. |
-| **Post-Condition** | The movement is stored with its observed execution status and score when available. Subsequent settlement and asset enrichment update the same movement identity. |
-| **Basic Flow** | 1. Poll supported pending and block interfaces, fetching execution evidence and decoding supported movements. Look up token metadata where needed. Skip duplicate observations without new evidence.<br>2. Normalize each movement, preserve unavailable fields, and call the shared scorer. Store the transaction, detection on successful inference, and any qualifying alert in the same session. Commit before publishing. If the model is unavailable, retain new observations as unscored for recovery. |
+| **Post-Condition** | Each distinct movement has a stable row ID and its observed execution status. A successful assessment supplies a detection. Missing model or asset data can be filled later. Reconciliation retains links to existing detections and alerts. |
+| **Basic Flow** | 1. Sample pending feeds while separately processing numbered blocks and explorer snapshots. Reject mined records presented as pending. Match Tendermint outcomes or EVM receipts to their transactions.<br>2. Separate the native payment, valid ERC-20 transfer logs and supported IBC movements. Match existing rows by movement key. Skip duplicates, accept richer metadata and prevent stale pending observations from replacing settled states.<br>3. Score against the asset’s history. Commit the movement and available evidence before publishing. Preserve a previous valid assessment on inference failure and revisit newly unscored rows after recovery. |
 
 ```mermaid
 flowchart LR
-    Chain["QIE providers"] --> Poll(["Read pending and included transactions"])
-    Poll --> Decode(["Decode movements and execution evidence"])
-    Decode --> Score(["Evaluate against the asset baseline"])
+    Chain["QIE providers"] --> Poll(["Sample enabled mempools independently"])
+    Chain --> Blocks(["Read blocks, results, receipts and explorer pages"])
+    Poll --> Decode(["Filter pending entries and decode movements"])
+    Blocks --> Decode
+    Decode --> Match(["Match movement IDs and reconcile new evidence"])
+    Match --> Score(["Evaluate against the asset baseline"])
     Score --> Save(["Commit movement and available risk evidence"])
     Save --> Feed(["Publish committed update"])
-    Save --> Recover(["Revisit unscored movements"])
+    Save -->|unscored| Recover(["Retry when the detector is available"])
+    Recover --> Score
 ```
 
 **Table 3.4: Use Case Scenario: Generate & Visualize Security Alerts**
@@ -328,18 +337,21 @@ flowchart LR
 | **Description** | Notify connected validators of actionable risk and keep the review record current. |
 | **Primary Actor** | Validator operator |
 | **Secondary Actor** | Scoring function, SQLAlchemy, `SocketManager`, and dashboard |
-| **Pre-Condition** | A scored observation has committed. The live client holds a valid JWT. |
-| **Post-Condition** | An actionable alert carries its severity and original trigger. The operator can review or resolve it. The transaction retains its separate chain execution state. |
-| **Basic Flow** | 1. On a score of at least 40, create or update the open anomaly alert. On a later score below 40, mark it resolved and preserve its last actionable tier. A resolved record stays closed during rescoring.<br>2. Emit `new_transaction` for the committed observation, `new_anomaly` for a valid Medium+ score, and `new_alert` for an open alert. Emit `alert_resolved` for a resolved record. The console refreshes the feed and filtered history. An authorized operator can also resolve one alert with `PATCH /api/v1/alerts/{alert_id}/resolve` or several with `POST` or `PATCH /api/v1/alerts/resolve-bulk`. |
+| **Pre-Condition** | A movement is ready for scoring or an authenticated client submits a manual report. Live recipients have joined the authenticated `dashboard` room. |
+| **Post-Condition** | Each alert has its own ID, trigger and resolution state. The reviewer can compare that trigger with the current model reason. Execution state and operator resolution remain independent. |
+| **Basic Flow** | 1. Open or update the linked automatic alert at 40 or above. Below 40, close an open automatic alert and retain its last alerting tier. Keep resolved alerts closed on rescore.<br>2. An authenticated client may separately submit `transaction_hash`, `severity` and `reason` to `POST /api/v1/bridge/alert`. A manual report uses Medium, High or Critical and retains its own message.<br>3. After commit, publish movement and applicable alert events. The dashboard updates by alert ID. An operator can use `PATCH /api/v1/alerts/{alert_id}/resolve` or send `alert_ids` to `POST` or `PATCH /api/v1/alerts/resolve-bulk`. Bulk resolution closes the matching open records in one transaction and returns `resolved_count` and `resolved_ids`. |
 
 ```mermaid
 flowchart LR
     Scorer["Scoring service"] --> Review(["Apply 40 / 60 / 80 tier boundaries"])
-    Review --> Change(["Create, update or resolve alert"])
+    Review --> Change(["Create, update or close the linked automatic alert"])
+    Client["Authenticated API client"] --> Manual(["POST /api/v1/bridge/alert"])
     Change --> Push(["Publish committed alert state"])
-    Push --> Inspect(["Inspect original and current reasons"])
+    Manual -->|independent report| Push
+    Push --> Inspect(["Inspect alert origin, trigger and current assessment"])
     User["Validator operator"] --> Inspect
-    User --> Close(["Resolve selected open alerts"])
+    User --> Close(["Resolve one alert or a selection by ID"])
+    Close --> Notify(["Emit alert_resolved after commit"])
 ```
 
 **Table 3.5: Use Case Scenario: Review Historical Alerts**
@@ -351,16 +363,19 @@ flowchart LR
 | **Primary Actor** | Authenticated operator or auditor |
 | **Secondary Actor** | Flask alert query and database |
 | **Pre-Condition** | A valid bearer token is available. The selected filter combination may match zero records. |
-| **Post-Condition** | The console displays the matching page, total count, transaction context, and available reasons and features. |
-| **Basic Flow** | 1. Choose severity, resolution, partial transaction hash, and/or creation dates. The console sends `GET /api/v1/alerts` with `severity`, `resolved`, `tx_hash`, `from`, `to`, `limit`, and `offset` as applicable.<br>2. Validate filters and query by alert creation time (a date-only `to` includes the entire day). Return newest first, breaking ties by descending alert ID. The API defaults to 50 results, accepts 1–100, and requires a nonnegative offset. The console requests pages of 50. Invalid filters return 400. |
+| **Post-Condition** | The dashboard shows the matching page and total. Each alert identifies its movement and retains the trigger independently of the current model reason. An unavailable query is distinguishable from an empty result. |
+| **Basic Flow** | 1. Request `GET /api/v1/alerts` with optional `severity`, `resolved`, `from`, `to` and case-insensitive partial `tx_hash`. Inspect a single report with `alert_id` or all reports on one movement with `transaction_id`. Both IDs must be positive integers below 2⁶³.<br>2. Apply ISO 8601 dates to alert creation time. Normalize explicit offsets to UTC and include the full day for a date-only `to`. Order by descending `created_at` and then descending `id`. The default and console page size is 50. The API accepts `limit` from 1 to 100 and nonnegative `offset`. Invalid filters return 400.<br>3. Read `alert_origin` (`automatic`, `manual` or `unknown`) and compare `trigger_reason` with `model_reason`. The compatibility fields `reason` and `initial_reason` both carry the trigger in alert responses. The console preserves the submitted text for manual and unidentified reports and shows a distinct current assessment when available. |
 
 ```mermaid
 flowchart LR
-    Auditor["Signed-in reviewer"] --> Select(["Set history filters"])
+    Auditor["Signed-in reviewer"] --> Select(["Filter by severity, resolution, date or partial hash"])
+    Auditor --> Exact(["Inspect by alert_id or transaction_id"])
     Select --> Query(["GET /api/v1/alerts"])
+    Exact --> Query
     Query --> Rows(["Read alerts with transactions and latest detection"])
     Rows --> Page(["View matching page and total"])
-    Page --> Reason(["Inspect trigger reason and current evidence"])
+    Page --> Reason(["Compare trigger_reason with model_reason"])
+    Query -->|invalid filters| Error(["HTTP 400"])
 ```
 
 ---
@@ -369,7 +384,7 @@ flowchart LR
 
 ### 4.1 Architecture Diagram
 
-The six layers in the proposal have distinct responsibilities. QIE supplies the observations. Orchestration provisions a node or checks a remote endpoint, while the ingestion worker reads and normalizes movements. The AI core computes a score and reason. Flask and the worker share a SQLAlchemy persistence path. The presentation layer reconstructs the initial view from REST and receives committed changes via Socket.IO.
+The six proposal layers separate external observations, node and ingestion operations, scoring, application services, storage and presentation. The worker collects pending entries independently of block processing. The worker and Flask use a common scoring function and SQLAlchemy sessions. The console combines live events with exact REST lookups for the selected movement or alert. The application can also send committed alerts to a configured webhook.
 
 ```mermaid
 flowchart TB
@@ -382,6 +397,8 @@ flowchart TB
         Setup["QIESetupManager"]
         Node["QIENodeManager"]
         Worker["IngestionWorker"]
+        Pending["Tendermint and EVM mempool readers"]
+        Chain["Block, receipt, explorer and recovery loop"]
     end
     subgraph AI["AI intelligence core"]
         Model["AnomalyModel"]
@@ -398,12 +415,17 @@ flowchart TB
     end
     subgraph UI["Presentation"]
         Web["Next.js validator console"]
+        Detail["TransactionDrawer and alert review"]
+        Web --> Detail
     end
     Setup -->|sync checks| Node
     Node --> TM
     Node --> EV
     Node --> EX
-    Worker -->|poll| Node
+    Worker --> Pending
+    Worker --> Chain
+    Pending -->|pending observations| Node
+    Chain -->|blocks and reconciliation| Node
     Worker --> Score
     REST -->|API ingestion| Score
     Score --> Model
@@ -413,13 +435,15 @@ flowchart TB
     REST -->|history and aggregates| DB
     Worker -->|after commit| Socket
     REST -->|committed events| Socket
-    Web -->|HTTP| REST
+    Web -->|status, history and analytics| REST
+    Detail -->|transaction_id or alert_id| REST
+    REST -->|optional alert POST| Hook["Configured webhook receiver"]
     Socket -->|dashboard room| Web
 ```
 
 ### 4.2 ERD with Data Dictionary
 
-The five application tables below are shown at Alembic revision `c3d4e5f6a7b8`. The ERD shows application entities. Alembic maintains its revision identifier separately in `alembic_version.version_num`. A transaction can have zero or one matched bridge. The child foreign keys allow multiple detections and alerts per transaction. The automatic scorer updates a detection in place and reuses the first alert it finds. Those behaviors are application rules. The database enforces uniqueness on the movement hash, bridge address, and validator address.
+The ERD covers the five application tables at Alembic revision `c3d4e5f6a7b8`. Alembic stores its revision identifier in `alembic_version.version_num`. A movement has at most one matched bridge. Each movement can have several detections and alerts under the foreign-key constraints. The scorer updates a detection in place and identifies its automatic alert through `features_used.automatic_alert_id`. This JSON value is an application-level link. Each manual report has a separate alert row. The database enforces uniqueness on movement hashes, bridge addresses and validator addresses.
 
 ```mermaid
 erDiagram
@@ -491,17 +515,17 @@ erDiagram
 
 **Data Dictionary**
 
-Every column is listed with its nullability. Defaults and update times are assigned by SQLAlchemy on ORM writes. Enum columns persist uppercase member names and serialize lowercase values in the API. SQLAlchemy uses native enum types on PostgreSQL and its string representation on SQLite. `raw_entry` and transaction `severity` are derived response fields. Voting-power percentage is computed from chain data or stake share.
+SQLAlchemy supplies ORM defaults and update timestamps. Enum columns persist uppercase member names and serialize lowercase values. PostgreSQL uses native enum types and SQLite uses strings. The API derives `raw_entry` from a missing sender and transaction `severity` from the latest score. It derives `alert_origin`, `trigger_reason` and `model_reason` from the alert and associated detection. Voting power comes from chain data or a stake-share calculation.
 
-The enum type names are `bridgestatus`, `transactionstatus`, `severitylevel`, and `alerttype`. The initial migration created the five tables. Revision `a1f2c3d4e5b6` mapped legacy alert severity to the shared four-tier enum. Revision `b2c3d4e5f6a7` allowed missing parties, amount, chain labels, and bridge ID for raw movements. Revision `c3d4e5f6a7b8` permits unknown uptime and adds nullable asset fields. Its backfill marks only known native QIE transfers. Composite indexes include `bridges(chain_name, created_at)` and `transactions(bridge_id, created_at)`.
+The enum type names are `bridgestatus`, `transactionstatus`, `severitylevel` and `alerttype`. Revision `73004a4a6ea8` created the five tables. Revision `a1f2c3d4e5b6` converted legacy alert levels INFO, WARNING and ERROR to LOW, MEDIUM and HIGH and retained CRITICAL. Revision `b2c3d4e5f6a7` made parties, amount, chain labels and bridge ID nullable. Revision `c3d4e5f6a7b8` permits unknown uptime and adds the asset fields. It backfills QIE only for rows with `source_chain = 'QIE Native Transfer'` and a known sender. Composite indexes cover `bridges(chain_name, created_at)` and `transactions(bridge_id, created_at)`.
 
 **Table 4.1: Data Dictionary: Bridges**
 
 | Attribute | Data type | Constraints and ORM defaults | Description |
 | :--- | :--- | :--- | :--- |
 | `id` | Integer | NOT NULL, PK, indexed | Bridge record identifier. |
-| `address` | String(255) | NOT NULL, unique, indexed | Unique registered contract or bridge identifier. |
-| `chain_name` | String(50) | NOT NULL, indexed | Chain or route label associated with the monitored bridge. |
+| `address` | String(255) | NOT NULL, unique, indexed | Registered contract or route identifier. Analytics includes only 40-hex-digit, `0x`-prefixed addresses in `contract_addresses` for copying. |
+| `chain_name` | String(50) | NOT NULL, composite-indexed with `created_at` | Chain or route label associated with the monitored bridge. |
 | `status` | BridgeStatus | NOT NULL, default `ACTIVE` | Operational registry state. Allowed values: ACTIVE, PAUSED, INACTIVE. |
 | `created_at` | DateTime | NOT NULL, indexed, default UTC now | UTC insertion time. |
 | `last_verified_at` | DateTime | NULL, default UTC now, UTC now on update | Last verification or ORM update time. |
@@ -511,7 +535,7 @@ The enum type names are `bridgestatus`, `transactionstatus`, `severitylevel`, an
 | Attribute | Data type | Constraints and ORM defaults | Description |
 | :--- | :--- | :--- | :--- |
 | `id` | Integer | NOT NULL, PK, indexed | Movement record identifier. |
-| `tx_hash` | String(255) | NOT NULL, unique, indexed | Unique movement identity. Derived movement IDs may append a suffix to the parent hash. |
+| `tx_hash` | String(255) | NOT NULL, unique, indexed | Movement key. The EVM parent is normalized to lowercase. Additional token and IBC movements may use `#logN`, `#ttN` or `#msgN` suffixes. |
 | `bridge_id` | Integer | NULL, FK → `bridges.id`, indexed | Matched bridge record when known. |
 | `source_chain` | String(50) | NULL | Observed source network or normalized route label. |
 | `destination_chain` | String(50) | NULL | Observed destination network or route label. |
@@ -520,7 +544,7 @@ The enum type names are `bridgestatus`, `transactionstatus`, `severitylevel`, an
 | `asset_address` | String(255) | NULL | Token contract address or a `cosmos:<denom>` identity for a non-native Cosmos denomination. |
 | `sender` | String(255) | NULL | Originating account when decoded. |
 | `receiver` | String(255) | NULL | Recipient when decoded. |
-| `timestamp` | DateTime | NOT NULL, indexed, default UTC now | Network or observation time used for temporal inference. |
+| `timestamp` | DateTime | NOT NULL, indexed, default UTC now | Network or observation time. Settlement may refresh it. Saved cyclic features preserve the time used for the assessment. |
 | `status` | TransactionStatus | NOT NULL, default `PENDING` | Observed execution state, independent of risk and review. Allowed values: PENDING, CONFIRMED, FAILED. |
 | `anomaly_score` | Float | NULL | Latest valid risk score. NULL represents an unscored observation. |
 | `is_flagged` | Boolean | NULL, indexed, default `False` | Indicates a current actionable score. Independent of alert resolution. |
@@ -535,7 +559,7 @@ The enum type names are `bridgestatus`, `transactionstatus`, `severitylevel`, an
 | `transaction_id` | Integer | NOT NULL, FK → `transactions.id`, indexed | Parent movement. |
 | `anomaly_score` | Float | NOT NULL | Current model risk score on the 0–100 scale. |
 | `confidence` | Float | NOT NULL | Confidence reported by the scorer (0–100). |
-| `features_used` | JSON | NULL | Feature values, availability flags, and initial/trigger evidence retained on rescore. |
+| `features_used` | JSON | NULL | Six feature values, availability flags, `volume_comparison`, traffic and watchlist evidence, trigger metadata, `automatic_alert_id` and rescore count. May also hold `token_log_index` and observed `status_history`. |
 | `model_version` | String(50) | NOT NULL | Detector version used for the result. |
 | `detected_at` | DateTime | NOT NULL, indexed, default UTC now | Time when the detection was first recorded. |
 | `severity` | SeverityLevel | NOT NULL, indexed, default `LOW` | Tier derived from the current score. Allowed values: LOW, MEDIUM, HIGH, CRITICAL. |
@@ -551,8 +575,8 @@ The enum type names are `bridgestatus`, `transactionstatus`, `severitylevel`, an
 | `transaction_id` | Integer | NOT NULL, FK → `transactions.id`, indexed | Movement to which the event belongs. |
 | `alert_type` | AlertType | NOT NULL, indexed | Category of alert. Allowed values: ANOMALY, TIMEOUT, ERROR. |
 | `severity` | SeverityLevel | NOT NULL, indexed, default `MEDIUM` | Actionable tier for new anomaly alerts. The schema also accommodates Low. Allowed values: LOW, MEDIUM, HIGH, CRITICAL. |
-| `message` | String(500) | NOT NULL | Alert message, including original trigger context when available. |
-| `is_resolved` | Boolean | NOT NULL, indexed, default `False` | Whether operator action or rescoring closed this alert. |
+| `message` | String(500) | NOT NULL | Submitted manual reason or generated automatic message. The detection preserves the first model trigger across rescoring. |
+| `is_resolved` | Boolean | NOT NULL, indexed, default `False` | Closure of this specific alert by an operator or, for a linked automatic alert, a score below 40. |
 | `created_at` | DateTime | NOT NULL, indexed, default UTC now | Time the alert opened, used by history filters. |
 | `resolved_at` | DateTime | NULL | UTC time the alert was closed. |
 | `updated_at` | DateTime | NULL, default UTC now, UTC now on update | Last ORM update time. |
@@ -564,7 +588,7 @@ The enum type names are `bridgestatus`, `transactionstatus`, `severitylevel`, an
 | `id` | Integer | NOT NULL, PK, indexed | Validator record identifier. |
 | `address` | String(255) | NOT NULL, unique, indexed | Unique validator address. |
 | `name` | String(255) | NOT NULL | Validator display name. |
-| `stake_amount` | Float | NOT NULL, default `0.0` | Recorded stake quantity. |
+| `stake_amount` | Float | NOT NULL, default `0.0` | Recorded stake quantity used for the stake-share fallback when chain voting power is unavailable. |
 | `uptime_percentage` | Float | NULL | Measured uptime when known. NULL represents missing telemetry. |
 | `is_active` | Boolean | NOT NULL, indexed, default `True` | Registry activity indicator. |
 | `joined_at` | DateTime | NOT NULL, indexed, default UTC now | Time the validator record was marked as joined. |
@@ -577,7 +601,7 @@ Data Flow Diagrams (DFDs) illustrate how data moves through the ValiGuard AI sys
 
 #### 4.3.1 The Level 0 (Context Diagram)
 
-The operator supplies deployment choices and a signed wallet challenge. The QIE interfaces supply observations and execution evidence. The dashboard returns node health and audit records to the operator. Any alert resolution changes the local audit record.
+The operator chooses a deployment target and signs a wallet challenge. QIE providers return observations, execution evidence and node health. Reviewers can request the original evidence for a movement or a specific report. Authorized resolution changes only the selected review records.
 
 ```mermaid
 flowchart LR
@@ -585,8 +609,9 @@ flowchart LR
     System(["0. ValiGuard AI"])
     Node["QIE node and network data providers"]
     Wallet["Browser wallet"]
-    Operator -->|setup options, queries, review actions| System
-    System -->|health, risk feed, alerts and reasons| Operator
+    Operator -->|setup options, evidence queries and review actions| System
+    System -->|source health, movement history and alert reasons| Operator
+    System -->|optional alert notification| Receiver["Webhook receiver"]
     System -->|RPC and data requests| Node
     Node -->|pending movements, blocks, outcomes, status| System
     System -->|challenge message| Wallet
@@ -595,27 +620,30 @@ flowchart LR
 
 #### 4.3.2 The Level 1
 
-The CLI and live worker run independently. The scorer writes related records within the caller's session. In live mode, Tendermint `block_results` supplies ABCI outcomes or indexed Ethermint execution events where needed. The worker can reconcile delayed EVM outcomes via `eth_getTransactionReceipt` or Tendermint `tx_search`. REST queries read committed state, and Socket.IO announces committed changes.
+The chain loop obtains execution evidence through Tendermint `block_results`, matched Ethermint events and `eth_getTransactionReceipt`. It can also use Tendermint `tx_search` to reconcile pending EVM hashes. For Ethermint, the worker can retrieve a matching transaction with `eth_getTransactionByHash`. The public gateway supplements these reads with fetched explorer pages. The worker processes the entire fetched snapshot, oldest first, and filters overlapping movements before scoring. Where the worker has a receipt client, two incomplete attempts defer the EVM block. On the third, unresolved movements are persisted as pending. Reconciliation checks up to 25 recent pending EVM candidates in a pass. With a loaded detector, recovery checks up to 50 unscored rows at roughly 30-second intervals.
 
 ```mermaid
 flowchart TB
     User["Operator"] --> P1(["1.0 Configure or verify node"])
     P1 -->|deployment or sync probe| Q["QIE network interfaces"]
-    Q -->|observations and execution results| P2(["2.0 Poll, decode and reconcile"])
-    P2 -->|normalized movement| P3(["3.0 Score against asset history"])
+    Q -->|Tendermint and EVM pending feeds| Pending(["Sample independent mempools"])
+    Q -->|blocks, logs, results and explorer pages| P2(["2.0 Decode and reconcile movements"])
+    Pending --> P2
+    P2 -->|new or enriched movement| P3(["3.0 Score against asset history"])
     Weights[("Trained detector artifact")] --> P3
     P2 -->|registry observations| DB[("Application database")]
     P3 -->|movement, detection and conditional alert| DB
-    P3 -->|committed update| P4(["4.0 Serve dashboard and publish events"])
-    DB -->|history and aggregates| P4
+    P3 -->|after commit| P4(["4.0 Serve dashboard and publish events"])
+    DB -->|movement evidence, reports and aggregates| P4
     P4 -->|telemetry and explanations| User
-    User -->|signed-in operator resolution| P4
-    P4 -->|resolution time and flag| DB
+    User -->|manual report or operator resolution| P4
+    P4 -->|report or resolution details| DB
+    P4 -->|optional alert POST| Hook["Webhook receiver"]
 ```
 
 ### 4.4 Class Diagram
 
-The diagram gives selected callable signatures and their owners. The worker passes normalized fields to the module function `score_and_persist_transaction`. The function owns the scoring record updates, and the caller owns the session boundary. The diagram's entity multiplicities follow the schema in Section 4.2.
+The diagram lists selected methods by owner. `score_and_persist_transaction` and `automatic_alert_for` are module functions in `backend/core/scoring.py`. The first takes keyword-only movement fields, an anomaly model and a caller-owned session. The second locates the automatic alert associated with a detection. `IngestionWorker.run` starts the independent pending readers, while `poll_once` samples all enabled inputs synchronously for direct callers. The database multiplicities follow Section 4.2.
 
 ```mermaid
 classDiagram
@@ -624,17 +652,24 @@ classDiagram
         +validate_system_requirements() tuple
         +start_node(target="auto") bool
         +check_local_sync(wait=False, max_attempts=12, interval=5) dict
+        +check_remote_sync(wait=False, max_attempts=12, interval=5, rpc_url=None, evm_rpc_url=None) dict
+        +run_full_setup(auto_start=True, wait_for_sync=True, genesis_url=None, target="auto", dry_run=False, max_sync_attempts=12, sync_interval=5) bool
     }
     class QIENodeManager {
         +rpc_call(method, params=None, timeout=3) dict
         +evm_rpc_call(method, params=None, timeout=3) Any
+        +get_evm_pending_transactions_status(timeout=3) dict
+        +get_evm_transaction_receipt(tx_hash, timeout=3)
+        +get_explorer_recent_transactions(limit=30, timeout=4) list
         +check_node_health() dict
         +wait_for_sync(max_attempts=60, interval=5) dict
     }
     class IngestionWorker {
         +start(daemon=True)
         +stop(timeout=5.0)
+        +run()
         +poll_once() list
+        +reconcile_pending_evm_receipts(limit=25) list
         +process_raw_transaction(raw_tx)
         +recover_unscored_transactions(limit=100) int
     }
@@ -644,16 +679,20 @@ classDiagram
     class AnomalyModel {
         +score(transaction) dict
         +hydrate_from_transactions(transactions) int
+        +rename_history_entry(asset_address, old_hash, new_hash)
         +is_loaded() bool
     }
     class FeatureExtractor {
         +extract_features(transaction, historical_transactions=None) ndarray
+        +compare_volume(value, history) tuple
+        +rename_history_entry(old_hash, new_hash)
         +get_feature_names() list
     }
     class BaseAnomalyDetector {
         +load() bool
         +is_loaded() bool
         +predict_raw(features, context=None) dict
+        +get_metadata() dict
     }
     class WalletWatchlist {
         +match_transaction(transaction)
@@ -661,6 +700,7 @@ classDiagram
     class SocketManager {
         +emit_transaction(transaction)
         +emit_node_status(status)
+        +emit_alert(alert)
         +emit_alert_resolved(alert)
     }
     class Bridge {
@@ -687,8 +727,9 @@ classDiagram
     AnomalyModel --> WalletWatchlist : matches parties
     AnomalyModel --> BaseAnomalyDetector : selects detector
     BaseAnomalyDetector <|-- IsolationForestDetector
+    BaseAnomalyDetector <|-- GraphDetectorAdapter
     Bridge "0..1" -- "0..*" Transaction : identifies
-    Transaction "1" -- "0..*" AnomalyDetection : detections
+    Transaction "1" -- "0..*" AnomalyDetection : anomalies
     Transaction "1" -- "0..*" Alert : alerts
 ```
 
@@ -698,14 +739,14 @@ The activities follow four operator questions. How is the node prepared? How is 
 
 #### 4.5.1 Activity Diagram: Automated Validator Node Orchestration
 
-The CLI resolves its target before touching node state. With self-hosted deployment, synchronization is checked against the deployed node's loopback endpoints. A remote target checks the configured service.
+`resolve_target` honors an explicit deployment choice. In automatic mode, Linux selects local deployment. On other platforms, a configured external endpoint selects remote verification. Otherwise the resolver tries Docker, then WSL on Windows, and finally remote verification. Local checks use loopback RPC even when the monitoring endpoint is external. A remote check with waiting disabled performs a single health probe.
 
 ```mermaid
 flowchart TD
-    A["Read CLI options and resolve target"] --> B{"Dry run?"}
+    A["Resolve auto, local, docker, wsl or remote"] --> B{"Dry run?"}
     B -->|yes| P["Record preview result"]
     B -->|no| C{"Target"}
-    C -->|remote| R["Check configured remote sync"]
+    C -->|remote| R["Probe remote health or wait for verified sync"]
     C -->|local| L["Validate host, install qied, configure node and genesis"]
     C -->|docker| D["Generate Dockerfile and Compose configuration"]
     C -->|wsl| W["Check WSL availability"]
@@ -716,7 +757,7 @@ flowchart TD
     S -->|yes| T["Start target. WSL start checks initialized files"]
     S -->|no| E["Report preparation result"]
     T --> H{"Wait for sync?"}
-    H -->|yes| F["Poll local RPC until synced or limit reached"]
+    H -->|yes| F["check_local_sync over loopback with bounded attempts"]
     H -->|no| E
     F --> E
     R --> E
@@ -724,52 +765,61 @@ flowchart TD
 
 #### 4.5.2 Activity Diagram: Real-Time Transaction Anomaly Detection
 
-A worker poll can receive several observations of the same movement. Pending and settled records share an identity. Distinct movement suffixes preserve separate movements in one parent transaction. On rescoring, the extractor excludes the current hash from its own prior-value and sender-frequency comparisons.
+For opaque Tendermint entries the worker derives a deterministic SHA-256 identity from the raw transaction bytes. The EVM reader uses `eth_getBlockByNumber` with `pending` and full transaction objects. A proposed height alone is compatible with pending status. A real block hash or a block number with a transaction index signals inclusion. If no valid pending entries remain, the reader checks `txpool_content`. An explicitly empty supported response and an unavailable feed have different health states.
+
+On successful EVM execution the worker validates ERC-20 `Transfer` logs, ignores removed, malformed or mismatched entries and deduplicates indexed logs. It uses `eth_call` for token decimals and symbols. The native payment keeps the bare hash when positive. Otherwise the first token transfer can use it. Other token keys append `#logN` using the decimal log index, or `#ttN` using the transfer ordinal when the index is missing. Additional IBC messages use `#msgN`. If native value arrives after a token already owns the bare hash, the worker can rekey the token and insert the native movement together. The token row ID and alert links survive, and the model renames its history entry after commit.
 
 ```mermaid
 flowchart TD
-    A["Read supported mempool, block or explorer data"] --> B["Decode movements and obtain execution evidence"]
-    B --> C["Normalize route, parties, amount and asset"]
-    C --> D{"New identity, status change or enrichment?"}
+    A["Read enabled mempools, blocks and explorer snapshots"] --> B["Filter mined entries and match execution evidence"]
+    B --> Logs["Expand successful ERC-20 logs and decoded IBC messages"]
+    Logs --> C["Normalize movement keys, routes, parties, amounts and assets"]
+    C --> D{"New movement, status change or richer asset data?"}
     D -->|no| Skip["Skip duplicate observation"]
-    D -->|yes| F["Select asset history and extract six features"]
+    D -->|yes| Match["Match row and preserve related records if rekeyed"]
+    Match --> F["Select asset history and extract six features"]
     F --> G{"Detector returns a score?"}
     G -->|yes| H["Apply traffic sensitivity, amount and watchlist rules"]
-    H --> I["Upsert movement and detection, evaluate alert"]
+    H --> I["Persist movement, detection, baseline evidence and linked alert"]
     G -->|no| J["Preserve prior score or store new row as unscored"]
-    I --> K["Commit before emitting"]
+    I --> K["Commit, align any renamed history key and publish"]
     J --> K
-    J --> R["Retry unscored rows when detector is ready"]
+    K -->|unscored| R["Retry when detector is ready"]
+    R --> F
 ```
 
 #### 4.5.3 Activity Diagram: Alert Generation and Dashboard Visualization
 
-At 40, 60, and 80 the scorer enters the Medium, High, and Critical tiers. A rescore may change the tier or close an alert. A manual resolution records a review decision, leaving the transaction's measured score and execution status intact.
+Automatic alerts begin at Medium (40), High (60) or Critical (80). The scorer locates an automatic alert by its stored ID. For older detections without the ID, it requires one unambiguous match to the saved trigger evidence. Ambiguous legacy records are protected against replacement or duplication. A separate manual report can coexist with the automatic alert. Resolving either records an operator decision and leaves the measured score and execution state intact.
 
 ```mermaid
 flowchart TD
-    A["Current score and alert record"] --> B{"Existing alert?"}
+    A["Current assessment"] --> B{"Linked automatic alert?"}
     B -->|resolved| Keep["Keep review closed"]
     B -->|open| C{"Score at least 40?"}
     B -->|none| D{"Score at least 40?"}
+    B -->|ambiguous earlier trigger| Preserve["Preserve existing reports without duplicating"]
     C -->|yes| Up["Update tier and preserve trigger"]
     C -->|no| Auto["Set resolved time and retain last alert tier"]
     D -->|yes| New["Create open anomaly alert"]
     D -->|no| Low["Keep detection only"]
     Up --> Commit["Commit scoring session"]
+    Preserve --> Commit
     Auto --> Commit
     New --> Commit
     Low --> Commit
     Keep --> Commit
     Commit --> Push["Publish transaction and applicable alert events"]
-    Push --> UI["Console refreshes feed and history"]
-    UI --> Op["Authorized operator resolves open alert"]
+    Manual["Authenticated POST /api/v1/bridge/alert"] --> Report["Commit independent manual report"]
+    Report -->|new_alert| UI["Refresh list and display alert by ID"]
+    Push --> UI
+    UI -->|open alert selected| Op["Operator resolves one or many alert IDs"]
     Op --> Done["Commit resolution and emit alert_resolved"]
 ```
 
 #### 4.5.4 Activity Diagram: Web3 Wallet Authentication
 
-The server stores the precise message issued for the address, including the nonce. The browser signs that message. The server consumes the challenge before signature verification, which makes the challenge single-use even on a failed signature check.
+The nonce store binds the issued message to the wallet address. Verification consumes the challenge before checking the EIP-191 signature. A failed signature therefore requires a fresh challenge. The wallet proves identity, while server-side operator authorization controls resolution. A protected request with an invalid token returns 401. A signed-in wallet without operator rights receives 403 on resolution.
 
 ```mermaid
 flowchart TD
@@ -781,7 +831,9 @@ flowchart TD
     E -->|no| Fail["Reject request and obtain a fresh challenge"]
     E -->|yes| Token["Store HS256 JWT in browser"]
     Token --> ID["GET /api/v1/auth/me"]
-    Token --> WS["Connect Socket.IO with token"]
+    Token --> WS["Send auth.token to Socket.IO"]
+    WS -->|accepted| Room["Join dashboard room"]
+    WS -->|rejected| Retry["Check session and retry after successful authentication"]
     ID --> View["Use protected REST views and operator controls when allowed"]
 ```
 
@@ -791,7 +843,9 @@ Sequence diagrams model the time-ordered interaction between system components, 
 
 #### 4.6.1 Sequence Diagram: Real-Time Anomaly Detection and Alerting
 
-Inference runs synchronously inside the worker's scoring call. The worker runs in a background thread, and the API can also submit observations. Only a successful session commit triggers publication. The resulting alert can appear before settlement if the provider returned a pending movement. Authenticated `POST /api/v1/bridge/anomaly-score` and `POST /api/v1/bridge/validate-cross-chain` use the same scoring path and reject an already-ingested hash with 409. If inference is unavailable, validation persists the observation and returns 503 with `MODEL_UNAVAILABLE`.
+A pending movement may be scored before settlement. The worker performs network lookups before serializing its identity check, write and post-commit callback. An exception that rolls back the write prevents publication. A later status change can produce another `new_transaction` with `is_update` and `status_history` for the same row.
+
+Authenticated `POST /api/v1/bridge/anomaly-score` and `POST /api/v1/bridge/validate-cross-chain` share the scoring path. A duplicate submitted hash returns 409. For a scored validation, `valid` is true below 40 and false at or above 40. For unavailable inference, validation persists the observation and returns 503 with `MODEL_UNAVAILABLE`. The scoring route can return 200 with `model_available=false` and a null score.
 
 ```mermaid
 sequenceDiagram
@@ -802,23 +856,29 @@ sequenceDiagram
     participant D as SQLAlchemy session
     participant E as SocketManager
     participant U as Signed-in console
-    W->>N: Poll supported pending and block sources
-    N-->>W: Observations and available execution evidence
-    W->>W: Decode, normalize and check for new evidence
-    W->>S: score_and_persist_transaction with movement fields
-    S->>M: score(transaction)
-    M-->>S: Score and reason, or model unavailable
-    S->>D: Upsert movement and applicable detection and alert
-    W->>D: Exit session and commit
-    W->>E: Post-commit callback calls emit_transaction
-    E-->>U: new_transaction
-    opt Valid actionable score
-        E-->>U: new_anomaly
+    par Enabled pending readers
+        W->>N: unconfirmed_txs or pending EVM block with txpool fallback
+    and Chain loop
+        W->>N: Blocks, execution results, receipts and explorer snapshots
     end
-    alt Open actionable alert
-        E-->>U: new_alert
-    else Resolved alert returned
-        E-->>U: alert_resolved
+    N-->>W: Observations and available execution evidence
+    W->>W: Decode movements, normalize units and match identities
+    opt New movement or material update
+        W->>S: score_and_persist_transaction with movement fields
+        S->>M: score(transaction)
+        M-->>S: Score and evidence or unavailable inference
+        S->>D: Write movement and applicable detection and automatic alert
+        W->>D: Exit session and commit
+        W->>E: Post-commit callback invokes emit_transaction
+        E-->>U: new_transaction with status_history and is_update
+        opt Valid Medium, High or Critical score
+            E-->>U: new_anomaly
+        end
+        alt Linked open alert at an actionable tier
+            E-->>U: new_alert with trigger_reason and model_reason
+        else Linked alert is resolved
+            E-->>U: alert_resolved with alert_id
+        end
     end
 ```
 
@@ -833,13 +893,14 @@ sequenceDiagram
     participant H as Deployment host
     participant N as QIENodeManager
     participant Q as Selected QIE endpoint
-    O->>S: setup with target and CLI options
-    S->>S: resolve_target
+    O->>S: run_full_setup with selected CLI options
+    S->>S: resolve_target(target)
     alt Dry run
         S-->>O: Preview result
     else Remote target
-        S->>N: check_remote_sync uses configured endpoint
-        N->>Q: Read health or wait_for_sync
+        S->>S: check_remote_sync with configured URLs
+        S->>N: check_node_health or wait_for_sync
+        N->>Q: Probe configured Tendermint or EVM endpoint
         N-->>S: Height and sync result
         S-->>O: Remote verification report
     else Self-hosted target
@@ -847,7 +908,8 @@ sequenceDiagram
         opt Start requested
             S->>H: start_node for selected target
             opt Wait requested
-                S->>N: check_local_sync builds loopback manager
+                S->>S: check_local_sync selects loopback URLs
+                S->>N: wait_for_sync with configured attempt limit
                 N->>Q: Probe local status until synced or attempt limit
                 N-->>S: Height and sync result
             end
@@ -858,7 +920,7 @@ sequenceDiagram
 
 #### 4.6.3 Sequence Diagram: Web3 Wallet Authentication
 
-An injected wallet signs the server-issued EIP-191 message. Verification uses the server's copy of that message. On a protected HTTP 401, the client can share a single reauthentication attempt across concurrent requests and retry once when wallet context is available.
+An injected signer or explicitly enabled demo wallet signs the issued message. Protected calls use the stored bearer token. On an authentication rejection or server disconnect the live client checks `GET /api/v1/auth/me` and reconnects if the session is valid. Concurrent HTTP requests can share a single signature prompt when wallet context is available.
 
 ```mermaid
 sequenceDiagram
@@ -880,7 +942,11 @@ sequenceDiagram
         U->>A: GET /api/v1/auth/me with bearer JWT
         A-->>U: address, expires_at, is_operator
         U->>S: Connect with auth.token
-        S-->>U: Join dashboard room
+        S->>S: Decode JWT and join dashboard room
+        opt Session expires before a later emission
+            S-->>U: Disconnect expired session
+            U->>A: GET /api/v1/auth/me and refresh if needed
+        end
     else Expired nonce or invalid signature
         A-->>U: HTTP 401
     end
@@ -892,38 +958,44 @@ Collaboration diagrams (also known as Communication diagrams in UML 2.x) emphasi
 
 #### 4.7.1 Collaboration Diagram: System Component Interaction
 
-The CLI uses the node manager for sync verification. Live ingestion uses the same network interface abstraction and a separate database session per operation. The dashboard obtains initial history from Flask, then refreshes it from events and periodic reads.
+The setup CLI and live worker use `QIENodeManager` for different operations. The worker passes committed movements to the application callback. The console refreshes the current transaction page on connection, merges subsequent events by movement ID and refreshes open-alert counts and filtered history. When several reports refer to one movement, the console uses alert IDs to update and dismiss them independently.
 
 ```mermaid
 flowchart LR
     Setup["QIESetupManager"] -->|1. check target sync| Node["QIENodeManager"]
-    Worker["IngestionWorker"] -->|2. fetch observations| Node
-    Worker -->|3. normalize and submit| Score["Shared scoring function"]
+    Worker["IngestionWorker"] -->|2. sample mempools and fetch execution evidence| Node
+    Worker -->|3. match and normalize movements| Score["score_and_persist_transaction"]
     Score -->|4. evaluate| ML["AnomalyModel"]
     Score -->|5. write within caller session| DB[("Application tables")]
-    Worker -->|6. committed callback| Events["SocketManager"]
+    Worker -->|6. after commit| Callback["_emit_transaction_events"]
+    Callback -->|emit_transaction| Events["SocketManager"]
+    Callback -->|open qualifying alert| Hook["Optional webhook"]
     Events -->|7. dashboard room| UI["Validator console"]
-    UI -->|8. history and analytics requests| API["Flask REST"]
-    API -->|9. query or resolve| DB
-    API -->|10. committed resolution| Events
+    UI -->|8. movement detail or precise alert query| API["Flask REST"]
+    API -->|9. read evidence, report or resolve| DB
+    API -->|10. committed manual report or resolution| Events
+    API -->|committed manual alert| Hook
 ```
 
 #### 4.7.2 Collaboration Diagram: AI Intelligence Core Object Collaboration
 
-The scorer supplies a transaction-like object with amount, parties, time, hash, and asset identity. The model selects a feature extractor by asset address or native symbol. Its six inputs are `value_normalized`, `frequency_deviation`, `hour_sin`, `hour_cos`, `day_sin`, and `day_cos`. The frequency feature compares a sender's recent five-minute activity with its earlier cadence. Prior history excludes future observations and the movement being rescored.
+The scorer passes amount, parties, time, hash and asset identity to `AnomalyModel.score`. The model selects an extractor by asset and snapshots prior positive values before extraction updates history. Its six inputs are `value_normalized`, `frequency_deviation`, `hour_sin`, `hour_cos`, `day_sin` and `day_cos`. Sender frequency compares the latest five minutes with the sender’s earlier cadence in a rolling 24-hour window. Both sender and amount comparisons exclude future entries and the movement being rescored.
 
-The model scales base risk by a bounded traffic factor of 0.90–1.15 and checks available volume and wallet evidence. A qualifying high-magnitude outlier has a minimum score of 80 and a watchlist match a minimum of 85. An unknown value remains distinguishable from an explicit zero throughout scoring and persistence.
+The model input and the amount shown for review use different calculations during startup. With fewer than ten earlier positive values, the normalized amount uses `min(log1p(value) / 20, 1)` for a positive transfer. With at least ten, it uses the amount divided by the configured percentile, capped at 2. The inspection view reads `volume_comparison` from the detection. That record uses the median for 1–9 observations and the configured percentile (default 95th) from ten onward. It includes the reference, ratio, sample count and method when available. An empty baseline records a zero sample count. Missing and nonpositive amounts have no positive-volume comparison.
+
+The scoring wrapper scales the default detector’s base risk by a traffic factor bounded between 0.90 and 1.15. An inlier is capped at 39 before additional evidence is applied. Explicit nonpositive amounts without a watchlist match are capped at 25. A movement of at least 100 asset units receives a floor of 80 when its normalized value reaches 2 or when it is at least ten times the largest prior value, provided that the history contains at least five positive transfers and its maximum is at least one unit. A watchlist match sets a minimum of 85. The final integer score is bounded to 0–100. Unknown amounts remain eligible for the available model and wallet checks.
 
 ```mermaid
 flowchart TD
     S["score_and_persist_transaction"] -->|1. score movement| M["AnomalyModel"]
     M -->|2. match sender and receiver| W["WalletWatchlist"]
-    M -->|3. read prior history and extract six features| F["FeatureExtractor for this asset"]
+    M -->|3. compare_volume and extract_features| F["FeatureExtractor for this asset"]
+    F -->|six inputs and reference evidence| M
     M -->|4. predict_raw with features and context| D["IsolationForestDetector"]
     D -->|5. prediction and decision score| M
-    M -->|6. bounded score, confidence, reason and version| S
-    S -->|7. update movement and detection on success| DB[("SQLAlchemy session")]
-    S -->|8. apply threshold and preserve original trigger| Alert["Alert"]
+    M -->|6. risk, reason, version, timing and volume comparison| S
+    S -->|7. update movement and available evidence| DB[("SQLAlchemy session")]
+    S -->|8. identify automatic alert and preserve trigger| Alert["Alert linked by automatic_alert_id"]
     Alert --> DB
 ```
 
@@ -933,7 +1005,9 @@ State Transition Diagrams model the dynamic behavior of entities within the syst
 
 #### 4.8.1 The Transaction Lifecycle
 
-Execution status and local alert review can change independently. The worker can first observe a settled transaction. Missing execution evidence for an EVM or decoded IBC movement leaves it pending until reconciliation. An observed failure survives later inclusion-only data. A new transaction with unavailable inference can stay unscored in any execution state. Manual closure affects the alert. A later score below 40 also clears the transaction flag.
+Execution and review evolve independently. A movement can first appear as confirmed or failed. Repeated observations of the same status add no transition. The worker rejects stale pending observations after settlement and preserves a recorded failure against later inclusion-only data. If an EVM receipt is delayed, the worker can reconcile additional token movements before settling the pending parent. A sibling movement receives only its own observed states.
+
+`status_history` uses the recorded changes from `features_used` when available and otherwise falls back to the current state in transaction history. A movement can be unscored in any execution state. A failed rescore preserves valid prior evidence. If a manual report introduces an unknown hash, the API creates a provisional transaction for the foreign key. The scorer excludes that provisional state from the observed lifecycle when the first real evidence arrives.
 
 ```mermaid
 stateDiagram-v2
@@ -941,37 +1015,50 @@ stateDiagram-v2
         [*] --> PENDING : Pending observation or awaiting outcome
         [*] --> CONFIRMED : First observation confirmed
         [*] --> FAILED : First observation shows failure
-        PENDING --> PENDING : Receipt or required result still unavailable
+        PENDING --> PENDING : Await receipt or matching result
         PENDING --> CONFIRMED : Success or supported confirmation evidence
         PENDING --> FAILED : Receipt or execution result shows failure
         CONFIRMED --> FAILED : Later execution evidence shows failure
+        FAILED --> FAILED : Ignore later inclusion without new outcome
     }
     state "Automatic alert and review" as Review {
         [*] --> NoAlert
         NoAlert --> NoAlert : Unscored or score below 40
-        NoAlert --> Open : Score reaches 40
+        NoAlert --> Open : First qualifying score of at least 40
         Open --> Open : Rescore remains actionable
-        Open --> Resolved : Operator resolves or score falls below 40
+        Open --> Resolved : Operator closes alert or score falls below 40
         Resolved --> Resolved : Later automatic rescore
+    }
+    state "Independent manual report" as Manual {
+        [*] --> Reported : Authenticated report committed
+        Reported --> Reported : Automatic rescore preserves report
+        Reported --> Reviewed : Operator resolves report
     }
 ```
 
 #### 4.8.2 The Validator Node Lifecycle
 
-For self-hosted targets, startup and synchronization are different milestones. Tendermint reports height and `catching_up`. The EVM path reads `eth_blockNumber` and `eth_syncing`. Height alone leaves synchronization unknown. A remote verification starts directly at the endpoint check. On-chain registration and active validator-set membership require separate evidence.
+For self-hosted targets, preparation, startup and synchronization are separate milestones. Tendermint reports height and `catching_up`. The EVM fallback reads `eth_blockNumber` and `eth_syncing`. Height alone leaves sync unknown. Remote verification begins at the endpoint check. A dry run ends after target selection, and a start without a requested wait can finish before sync is established. Registration and active validator-set membership require chain evidence.
 
 ```mermaid
 stateDiagram-v2
+    [*] --> Preview : Dry run requested
+    Preview --> [*] : Return plan
     [*] --> Preparing : Self-hosted setup
     Preparing --> Ready : Target prerequisites and configuration ready
     Preparing --> SetupFailed : Validation or setup fails
-    Ready --> Checking : Start node and request sync check
+    Ready --> Checking : Start succeeds and wait requested
+    Ready --> Started : Start succeeds without waiting
+    Ready --> SetupFailed : Start fails
+    Started --> [*] : Report startup only
     [*] --> Checking : Verify existing remote endpoint
     Checking --> Syncing : Node reports catching up
     Checking --> Synced : Node health confirms sync
     Checking --> Unknown : Sync evidence unavailable
-    Syncing --> Checking : Next health probe
-    Unknown --> Checking : Retry health probe
+    Syncing --> Checking : Retry while waiting
+    Syncing --> Incomplete : Wait exhausted or single probe ends
+    Unknown --> Checking : Retry while waiting
+    Unknown --> Incomplete : Wait exhausted or single probe ends
     Synced --> Checking : Refresh health
     Checking --> Incomplete : Bounded wait ends without verified sync
     Ready --> [*] : Start disabled
@@ -981,12 +1068,22 @@ stateDiagram-v2
 
 ### 4.9 Component Diagram
 
-The web process combines Flask routes, the background worker, the detector, SQLAlchemy, and Socket.IO. The CLI can run separately. The browser obtains identity through wallet authentication, reads history and analytics through the API, and uses Socket.IO with WebSocket or polling transport for updates. In live mode it also refreshes status and protected data every five seconds. `GET /api/v1/analytics/daily-stats` supplies traffic and tier counts, `/api/v1/analytics/validator-stats` supplies validator statistics, `/api/v1/analytics/open-anomalies` counts distinct currently flagged transactions with unresolved actionable anomaly alerts created in the last 24 hours, and `/api/v1/analytics/model-accuracy` reads saved evaluation metrics.
+Flask hosts the API, SQLAlchemy sessions, optional ingestion worker, detector and Socket.IO service. In live mode the browser refreshes public status and eligible protected data every five seconds. Backend node telemetry is cached for 30 seconds. When background services are active, `node_status` is broadcast every ten seconds. The public `GET /health` and `GET /api/v1/qie/node/status` expose service and model availability. The latter includes feed health. `GET /api/v1/qie/evm/status` checks EVM status and `GET /api/v1/qie/account/{address}` supplies QIE balance data. Validator information and signed transaction submission use protected `GET /api/v1/qie/validator/info` and `POST /api/v1/qie/transaction/broadcast`.
+
+`GET /api/v1/bridge/history` accepts `severity`, `flagged`, `tx_hash`, `source_chain`, `from`, `to`, `transaction_id`, `sort`, `limit` and `offset`. Dates apply to the movement timestamp. Default ordering uses descending timestamp, then ID. The live list uses `sort=recent`, which takes the first available value of `updated_at`, `created_at` and `timestamp`, then breaks ties by descending ID. The API defaults to 15 rows, allows 1–100, and requires a nonnegative offset. Pausing freezes the visible snapshot while incoming data continues to update the live list. Resuming refreshes the first page.
+
+`TransactionDrawer` requests `GET /api/v1/bridge/history?transaction_id={id}&limit=1` to read `features_used` and `model_version` without rerunning inference. It displays the saved amount reference, five-minute sender activity, UTC model time, watchlist result and traffic factor where available. Copy controls use the parent blockchain hash. **Inspect alerts** queries by movement ID, which distinguishes separate payouts from the same transaction.
+
+The authenticated analytics routes serve different counts. `GET /api/v1/analytics/daily-stats` returns seven daily buckets. The low-risk percentage excludes unscored rows, and tier counts use detection time. Each traffic bucket reports distinct parent hashes in `tx_count`, movement rows in `total_transactions`, observed native QIE in `total_volume` and confirmed native bridge QIE in `bridge_volume`. Bridge attribution uses a linked bridge, a registered or configured contract party, or a normalized IBC route. `GET /api/v1/analytics/open-anomalies` counts distinct currently flagged movements with unresolved Medium, High or Critical anomaly alerts created in the last 24 hours. `GET /api/v1/analytics/validator-stats` supplies validator and route data. `GET /api/v1/analytics/model-accuracy` reads saved evaluation metrics.
 
 ```mermaid
 flowchart TB
     Browser["Next.js / React console"] -->|EIP-191 signature| Auth["Flask auth routes and NonceStore"]
-    Browser -->|JWT and JSON| API["Status, bridge, alerts and analytics routes"]
+    Browser -->|status and protected queries| API["Flask REST routes"]
+    Browser --> Detail["TransactionDrawer"]
+    Detail -->|exact movement and alert queries| API
+    Browser --> Feed["Transaction list and paused snapshot"]
+    Browser --> Timing["InferencePanel"]
     Browser -->|JWT handshake| Events["SocketManager"]
     CLI["Node setup CLI"] --> Node["QIENodeManager"]
     Worker["IngestionWorker"] --> Node
@@ -999,14 +1096,17 @@ flowchart TB
     ORM --> DB[("PostgreSQL or SQLite")]
     Worker -->|committed movement| Events
     API -->|committed alert changes| Events
-    Events -->|events| Browser
+    Events -->|node_status, new_anomaly, new_alert and alert_resolved| Browser
+    Events -->|new_transaction| Feed
+    Events -->|timed new_transaction samples| Timing
+    API -->|optional asynchronous notification| Hook["Alert webhook"]
 ```
 
 ### 4.10 Deployment Diagram
 
-In development, `start_project.py` launches Flask on port 5000 and the active Next.js server on 3001. The browser uses same-origin paths. Next.js rewrites `/api/*`, `/health`, and `/socket.io/` to the backend. The Nginx development configuration listens on port 80. The production configuration redirects port 80 to TLS on 443 and routes the UI, API, and Socket.IO to their respective services.
+`start_project.py` launches Flask on port 5000, waits for `/health`, then starts `new_frontend` on port 3001 and opens the dashboard unless `--no-browser` is supplied. The browser uses same-origin paths. Next.js rewrites `/api/*`, `/health` and `/socket.io/` using `VALIGUARD_BACKEND_URL`, then `NEXT_PUBLIC_API_URL`, with `http://127.0.0.1:5000` as the fallback. The Flask routes `/`, `/dashboard` and `/dashboard.html` return service metadata including the dashboard URL. The Nginx development configuration listens on port 80. The production configuration redirects port 80 to TLS on 443 and routes UI, API and Socket.IO traffic to their services.
 
-The QIE runtime can be local Linux, Docker, WSL, or an existing remote service. The local node defaults include P2P 26656, Tendermint RPC 26657, EVM RPC 8545, Cosmos REST 1317, and gRPC 9090. RPC URLs are configurable. PostgreSQL is selected through `DATABASE_URL`. The SQLite fallback uses a local file.
+The QIE deployment target can be local Linux, Docker, WSL or a remote endpoint. Local defaults include P2P 26656, Tendermint RPC 26657, EVM RPC 8545, Cosmos REST 1317 and gRPC 9090. `QIE_RPC_URL` and `QIE_EVM_RPC_URL` configure the monitoring interfaces. `QIE_RPC_PROTOCOL` supports `auto`, `tendermint` and `evm`. `MEMPOOL_ENABLED` controls pending readers and `QIE_EVM_RPC_ENABLED` controls EVM polling. The proposal specifies PostgreSQL for the primary deployment. `DATABASE_URL` selects the database, with file-backed SQLite as the local fallback. The launcher requires a distinct demo database. An optional alert webhook uses `VALIGUARD_ALERT_WEBHOOK_URL` or `WEBHOOK_URL` and sends JSON asynchronously with a five-second timeout.
 
 ```mermaid
 flowchart LR
@@ -1018,7 +1118,9 @@ flowchart LR
         Edge["Optional Nginx on 80 or 443"]
         Next["Next.js server on 3001"]
         Flask["Flask and Socket.IO on 5000"]
-        Worker["In-process ingestion and inference"]
+        Worker["In-process chain loop and enabled mempool readers"]
+        Model["Trained detector and per-asset histories"]
+        Checkpoint[("Optional block checkpoints")]
         CLI["Python setup CLI"]
     end
     Q["Self-hosted qied or remote QIE RPC"]
@@ -1032,9 +1134,12 @@ flowchart LR
     Next -->|same-origin rewrites| Flask
     Flask --> Worker
     Flask --> DB
+    Flask -->|optional alert POST| Hook["Webhook receiver"]
+    Worker --> Model
+    Worker --> Checkpoint
     Worker --> DB
     Worker -->|Tendermint 26657 or EVM 8545 by default| Q
     Worker -->|supplemental telemetry| Extra
     Flask -->|node status| Q
-    CLI -->|deploy locally or check remote sync| Q
+    CLI -->|deploy locally or verify selected endpoint| Q
 ```

@@ -92,6 +92,7 @@ class SocketManager:
         timestamp = alert.get("timestamp") or alert.get("created_at") or datetime.now(timezone.utc)
         score = alert.get("anomaly_score")
         alert_id = alert.get("alert_id") or alert.get("id")
+        trigger = alert.get("trigger_reason") or alert.get("initial_reason") or alert.get("reason") or alert.get("message")
         payload = {
             "id": alert_id,
             "alert_id": alert_id,
@@ -99,8 +100,11 @@ class SocketManager:
             "severity": str(alert.get("severity") or "medium").lower(),
             "anomaly_score": score,
             "risk_score": alert.get("risk_score", score),
-            "reason": alert.get("reason") or alert.get("message"),
-            "initial_reason": alert.get("initial_reason") or alert.get("reason") or alert.get("message"),
+            "alert_origin": alert.get("alert_origin", "manual"),
+            "trigger_reason": trigger,
+            "model_reason": alert.get("model_reason"),
+            "reason": trigger,
+            "initial_reason": trigger,
             "message": alert.get("message") or alert.get("reason") or "Security alert triggered",
             "is_resolved": bool(alert.get("is_resolved", False)),
             "timestamp": timestamp.isoformat() if hasattr(timestamp, "isoformat") else str(timestamp),
@@ -137,6 +141,9 @@ class SocketManager:
             "sender": transaction.get("sender"),
             "receiver": transaction.get("receiver"),
             "status": transaction.get("status"),
+            "status_history": transaction.get("status_history") or (
+                [transaction["status"]] if transaction.get("status") else []
+            ),
             "anomaly_score": anomaly_score,
             "risk_score": transaction.get("risk_score", anomaly_score),
             "is_flagged": False if model_unavailable else transaction.get("is_flagged"),
@@ -167,6 +174,7 @@ class SocketManager:
     @staticmethod
     def _alert_payload(transaction: Dict[str, Any]) -> Dict[str, Any]:
         score = transaction["anomaly_score"]
+        trigger = transaction.get("initial_reason") or transaction["reason"]
         score_display = f"{float(score):.1f}" if score is not None else "unavailable"
         return {
             "id": transaction.get("alert_id"),
@@ -175,8 +183,11 @@ class SocketManager:
             "severity": transaction["severity"],
             "anomaly_score": score,
             "risk_score": transaction["risk_score"],
-            "reason": transaction["reason"],
-            "initial_reason": transaction.get("initial_reason") or transaction["reason"],
+            "alert_origin": "automatic",
+            "trigger_reason": trigger,
+            "model_reason": transaction["reason"],
+            "reason": trigger,
+            "initial_reason": trigger,
             "message": f"Anomaly score {score_display} on {transaction['tx_hash']}",
             "is_resolved": transaction["is_resolved"],
             "timestamp": transaction.get("alert_created_at") or transaction["timestamp"],

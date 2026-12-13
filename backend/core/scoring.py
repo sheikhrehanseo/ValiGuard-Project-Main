@@ -31,6 +31,49 @@ def _truncate_text(text: Optional[str], max_len: int = 500) -> Optional[str]:
     return text[: max_len - 3] + "..."
 
 
+def automatic_alert_for(detection: Optional[AnomalyDetection]) -> Optional[Alert]:
+    """Find only the alert owned by this detection, including identifiable older rows."""
+    if detection is None or not isinstance(detection.features_used, dict):
+        return None
+    features = detection.features_used
+    if "automatic_alert_id" in features:
+        alert_id = features["automatic_alert_id"]
+        if alert_id is None:
+            return None
+        return next((row for row in detection.transaction.alerts
+                     if row.id == alert_id and row.alert_type == AlertType.ANOMALY), None)
+
+    # Older detections recorded the trigger but no alert ID. A score prefix alone
+    # is insufficient evidence, especially when reviewers copied a model message.
+    trigger = features.get("alert_trigger_reason")
+    score = features.get("alert_trigger_score")
+    severity = features.get("alert_trigger_severity")
+    if not (isinstance(trigger, str) and trigger and isinstance(score, (int, float)) and severity):
+        return None
+    # Raw-entry markers were appended to detection reasons only.
+    original_reason = trigger.removesuffix("; raw entry (volume unavailable)")
+    original = _truncate_text(f"Anomaly score {score:.2f} ({severity}): {original_reason}")
+    prefixes = ("Anomaly score ", "Automatically resolved: score below alert threshold. Anomaly score ")
+    matches = [
+        row for row in detection.transaction.alerts
+        if row.alert_type == AlertType.ANOMALY and (
+            row.message == original
+            or (row.message.startswith(prefixes)
+                and row.message.endswith(f" [Original trigger: {trigger}]"))
+        )
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _status_history(previous, current, features=None):
+    """Keep actual status changes separate from repeated scores and metadata updates."""
+    history = list(features.get("status_history", [])) if isinstance(features, dict) else []
+    for state in (previous, current):
+        if state is not None and (not history or history[-1] != state.value):
+            history.append(state.value)
+    return history
+
+
 def score_and_persist_transaction(
     *,
     session,
@@ -63,12 +106,12 @@ def score_and_persist_transaction(
       existing row is updated in place while retaining the first alerting
       trigger (`alert_trigger_reason` / `initial_reason`) inside `features_used`
       for audit provenance.
-    - Alert: If an UNRESOLVED alert exists for the transaction and the score
+    - Alert: If an UNRESOLVED automatic alert exists and the score
       remains alerting (Medium+), its severity and message are updated in place
       while retaining the original trigger reason. If the score drops below the
       alert threshold, the alert is auto-resolved while preserving its last
       alerting severity tier (Critical/High/Medium). If the existing alert is
-      already RESOLVED, create NO new alert.
+      already RESOLVED, create NO new alert. Manual reports are independent.
     - Reason & Message truncation: Capped at 500 characters with ellipsis.
     - Bridge association: `bridge_id` is set ONLY on a real sender/receiver
       address match against known bridges, or NULL otherwise.
@@ -89,6 +132,11 @@ def score_and_persist_transaction(
     )
 
     transaction = session.query(Transaction).filter_by(tx_hash=tx_hash).first()
+    previous_status = transaction.status if transaction is not None else None
+    if (previous_status == TransactionStatus.PENDING and transaction.sender == transaction.receiver == "unknown"
+            and transaction.destination_chain == "unknown" and transaction.value == 0):
+        # Manual reports can create a placeholder without observing a pending transfer.
+        previous_status = None
 
     if transaction is not None:
         for name, new_value in {
@@ -117,14 +165,18 @@ def score_and_persist_transaction(
             existing_detection = session.query(AnomalyDetection).filter_by(
                 transaction_id=transaction.id
             ).first()
-            existing_alert = session.query(Alert).filter_by(
-                transaction_id=transaction.id
-            ).first()
+            existing_alert = automatic_alert_for(existing_detection)
+            features = existing_detection.features_used if existing_detection else None
+            history = _status_history(previous_status, status, features)
+            if existing_detection is not None and len(history) > 1:
+                stored = features if isinstance(features, dict) else {}
+                existing_detection.features_used = {**stored, "status_history": history}
 
             unavailable_score = dict(score_result)
             unavailable_score.update({
                 "risk_score": risk_score,
                 "severity": severity,
+                "initial_reason": features.get("initial_reason") if isinstance(features, dict) else None,
                 "reason": (
                     existing_detection.reason
                     if existing_detection
@@ -136,7 +188,9 @@ def score_and_persist_transaction(
                 "transaction": transaction,
                 "detection": existing_detection,
                 "alert": existing_alert,
+                "automatic_alert": existing_alert,
                 "score": unavailable_score,
+                "status_history": history,
             }
 
         severity = "low"
@@ -185,7 +239,9 @@ def score_and_persist_transaction(
             "transaction": transaction,
             "detection": None,
             "alert": None,
+            "automatic_alert": None,
             "score": unavailable_score,
+            "status_history": _status_history(previous_status, status),
         }
 
     # Model is available
@@ -244,6 +300,8 @@ def score_and_persist_transaction(
         features_used["flagged_wallet_match"] = bool(score_result["flagged_wallet_match"])
     if score_result.get("traffic_sensitivity") is not None:
         features_used["traffic_sensitivity"] = float(score_result["traffic_sensitivity"])
+    if score_result.get("volume_comparison") is not None:
+        features_used["volume_comparison"] = score_result["volume_comparison"]
 
     reason = score_result.get("reason")
     if raw_entry:
@@ -255,7 +313,13 @@ def score_and_persist_transaction(
     detection = session.query(AnomalyDetection).filter_by(
         transaction_id=transaction.id
     ).first()
+    existing_alert = automatic_alert_for(detection)
+    history = _status_history(previous_status, status, detection.features_used if detection else None)
+    if len(history) > 1:
+        features_used["status_history"] = history
+    features_used["automatic_alert_id"] = existing_alert.id if existing_alert else None
     if detection is None:
+        prev_alert_triggered = False
         initial_reason = reason
         alert_trigger_reason = reason if flagged else None
         features_used["initial_reason"] = initial_reason
@@ -348,10 +412,6 @@ def score_and_persist_transaction(
     )
     alert_message = _truncate_text(raw_alert_message, 500)
 
-    existing_alert = session.query(Alert).filter_by(
-        transaction_id=transaction.id
-    ).first()
-
     alert = None
     if existing_alert is not None:
         if not existing_alert.is_resolved:
@@ -378,14 +438,18 @@ def score_and_persist_transaction(
         else:
             # Resolved alert: operator has already acted. Create NO new alert.
             alert = None
-    elif flagged:
+    elif flagged and (not prev_alert_triggered or not transaction.alerts):
+        # An ambiguous historical trigger must not produce a duplicate on rescore.
         alert = Alert(
-            transaction_id=transaction.id,
+            transaction=transaction,
             alert_type=AlertType.ANOMALY,
             severity=_severity_enum(severity),
             message=alert_message,
         )
         session.add(alert)
+        session.flush()
+        # Assign a fresh dict so SQLAlchemy persists the generated ID in JSON.
+        detection.features_used = {**features_used, "automatic_alert_id": alert.id}
 
     session.flush()
 
@@ -401,7 +465,10 @@ def score_and_persist_transaction(
         "transaction": transaction,
         "detection": detection,
         "alert": alert,
+        # The worker also publishes the state of previously resolved alerts.
+        "automatic_alert": existing_alert or alert,
         "score": canonical_score,
+        "status_history": history,
     }
 
 

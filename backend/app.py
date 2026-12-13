@@ -13,6 +13,7 @@ Features:
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -72,7 +73,7 @@ from auth.jwt_auth import require_auth, require_operator
 from auth.routes import register_auth_routes
 
 # Canonical 4-tier severity scale (single source of truth)
-from core.scoring import _truncate_text, score_and_persist_transaction
+from core.scoring import _truncate_text, automatic_alert_for, score_and_persist_transaction
 from core.severity import (
     ALERTING_TIERS,
     SEVERITY_THRESHOLDS,
@@ -141,14 +142,18 @@ def _emit_transaction_events(tx: Dict[str, Any]) -> None:
         and tx.get("severity")
         and is_alerting_severity(str(tx.get("severity")))
     ):
+        trigger = tx.get("initial_reason") or tx.get("reason")
         _dispatch_webhook({
             "event": "new_alert",
             "alert_id": tx.get("alert_id"),
             "transaction_hash": tx.get("tx_hash"),
             "severity": tx.get("severity"),
             "anomaly_score": tx.get("anomaly_score"),
-            "reason": tx.get("reason"),
-            "initial_reason": tx.get("initial_reason") or tx.get("reason"),
+            "alert_origin": "automatic",
+            "trigger_reason": trigger,
+            "model_reason": tx.get("reason"),
+            "reason": trigger,
+            "initial_reason": trigger,
             "timestamp": tx.get("alert_created_at") or tx.get("timestamp"),
         })
 
@@ -536,6 +541,9 @@ def _compute_bridge_analytics(session) -> Dict[str, Any]:
             "flagged": 0,
             "is_verified_bridge": is_active_row,
         })
+        # A route may have several contracts, or only an IBC channel identifier.
+        if re.fullmatch(r"0x[0-9a-fA-F]{40}", b.address or ""):
+            entry.setdefault("contract_addresses", []).append(b.address)
         if is_active_row:
             entry["status"] = "active"
             entry["is_verified_bridge"] = True
@@ -1053,6 +1061,9 @@ def get_transaction_history():
     """Get paginated transaction validation history ordered chronologically with optional audit filters."""
     request_id = generate_request_id()
 
+    transaction_id = request.args.get("transaction_id", type=int)
+    if "transaction_id" in request.args and (transaction_id is None or not 0 < transaction_id < 2**63):
+        return error_response("Invalid transaction ID", "INVALID_FILTER", request_id, 400)
     severity_filter = request.args.get("severity")
     if severity_filter and severity_filter.lower() not in SEVERITY_TIERS:
         return error_response("Invalid severity filter", "INVALID_SEVERITY", request_id, 400)
@@ -1089,6 +1100,8 @@ def get_transaction_history():
     with db_manager.get_session() as session:
         query = session.query(Transaction).options(selectinload(Transaction.anomalies))
 
+        if transaction_id is not None:
+            query = query.filter(Transaction.id == transaction_id)
         if severity_filter:
             sev_lower = severity_filter.lower()
             min_score = SEVERITY_THRESHOLDS[sev_lower]
@@ -1148,6 +1161,11 @@ def get_transaction_history():
             )
             item["model_confidence"] = latest_anomaly.confidence if latest_anomaly else None
             item["model_unavailable"] = tx.anomaly_score is None
+            item["status_history"] = features_dict.get("status_history") or [item["status"]]
+            if transaction_id is not None:
+                # Return stored evidence on demand without expanding the live list or re-scoring it.
+                item["features_used"] = features_dict
+                item["model_version"] = latest_anomaly.model_version if latest_anomaly else None
             history.append(item)
 
     data = {
@@ -1202,6 +1220,8 @@ def send_anomaly_alert():
                     session.add(tx)
                     session.flush()
 
+                detection = max(tx.anomalies, key=lambda row: row.detected_at or datetime.min, default=None)
+                model_reason = detection.reason if detection else None
                 alert = Alert(
                     transaction_id=tx.id,
                     alert_type=AlertType.ANOMALY,
@@ -1223,19 +1243,25 @@ def send_anomaly_alert():
 
         logger.warning(f"Alert sent and persisted (alert_id={alert_id}): {alert_data}")
 
+        explanation = {
+            "alert_origin": "manual",
+            "trigger_reason": safe_message,
+            "model_reason": model_reason,
+            "reason": safe_message,
+            "initial_reason": safe_message,
+            "message": safe_message,
+        }
         socket_manager.emit_alert({
             "id": alert_id,
             "alert_id": alert_id,
             "tx_hash": validated.transaction_hash,
             "severity": validated.severity,
             "anomaly_score": tx_anomaly_score,
-            "reason": safe_message,
-            "initial_reason": safe_message,
-            "message": safe_message,
+            **explanation,
             "is_resolved": False,
             "timestamp": alert_created_at or alert_data["timestamp"],
         })
-        _dispatch_webhook({**alert_data, "alert_id": alert_id, "message": safe_message})
+        _dispatch_webhook({**alert_data, "alert_id": alert_id, **explanation})
 
         return jsonify(success_response({"alert_id": alert_id or request_id, "sent": True}, request_id)), 200
 
@@ -1262,6 +1288,12 @@ def _parse_alert_datetime(value: Optional[str], field_name: str) -> Optional[dat
 def get_alerts():
     """Query persisted alerts with explicit audit filters and pagination."""
     request_id = generate_request_id()
+    alert_id = request.args.get("alert_id", type=int)
+    if "alert_id" in request.args and (alert_id is None or not 0 < alert_id < 2**63):
+        return error_response("Invalid alert ID", "INVALID_FILTER", request_id, 400)
+    transaction_id = request.args.get("transaction_id", type=int)
+    if "transaction_id" in request.args and (transaction_id is None or not 0 < transaction_id < 2**63):
+        return error_response("Invalid transaction ID", "INVALID_FILTER", request_id, 400)
     severity = request.args.get("severity")
     if severity and severity.lower() not in SEVERITY_TIERS:
         return error_response("Invalid severity filter", "INVALID_SEVERITY", request_id, 400)
@@ -1290,8 +1322,15 @@ def get_alerts():
         query = (
             session.query(Alert)
             .join(Transaction)
-            .options(joinedload(Alert.transaction).selectinload(Transaction.anomalies))
+            .options(
+                joinedload(Alert.transaction).selectinload(Transaction.anomalies),
+                joinedload(Alert.transaction).selectinload(Transaction.alerts),
+            )
         )
+        if alert_id is not None:
+            query = query.filter(Alert.id == alert_id)
+        if transaction_id is not None:
+            query = query.filter(Alert.transaction_id == transaction_id)
         if severity:
             query = query.filter(Alert.severity == SeverityLevel(severity.lower()))
         if from_date:
@@ -1320,11 +1359,15 @@ def get_alerts():
                 if anomaly and isinstance(anomaly.features_used, dict)
                 else None
             )
-            initial_reason = (
-                features_used.get("initial_reason")
-                if isinstance(features_used, dict)
-                else None
-            ) or (anomaly.reason if anomaly else None)
+            automatic = automatic_alert_for(anomaly)
+            metadata = features_used or {}
+            if automatic is not None and alert.id == automatic.id:
+                origin = "automatic"
+                trigger = metadata.get("alert_trigger_reason") or metadata.get("initial_reason") or alert.message
+            else:
+                uncertain = automatic is None and metadata.get("alert_triggered")
+                origin = "unknown" if uncertain or alert.alert_type != AlertType.ANOMALY else "manual"
+                trigger = alert.message
             item = alert.to_dict()
             item.update({
                 "alert_id": alert.id,
@@ -1335,8 +1378,11 @@ def get_alerts():
                 "asset_symbol": tx.asset_symbol,
                 "source_chain": tx.source_chain,
                 "destination_chain": tx.destination_chain,
-                "reason": anomaly.reason if anomaly else None,
-                "initial_reason": initial_reason,
+                "alert_origin": origin,
+                "trigger_reason": trigger,
+                "model_reason": anomaly.reason if anomaly else None,
+                "reason": trigger,
+                "initial_reason": trigger,
                 "anomaly_score": anomaly.anomaly_score if anomaly else tx.anomaly_score,
                 "model_confidence": anomaly.confidence if anomaly else None,
                 "features_used": features_used,

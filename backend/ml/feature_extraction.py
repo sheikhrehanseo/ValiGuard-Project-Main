@@ -163,33 +163,34 @@ class FeatureExtractor:
         Compute the unclipped ratio of the transaction's value relative to the
         causal historical baseline prior to including the current transaction.
         """
-        if transaction.value is None:
-            return 0.0
-        value = float(transaction.value)
-        if value <= 0:
-            return 0.0
-
         tx_hash = getattr(transaction, "tx_hash", None)
         tx_ts = getattr(transaction, "timestamp", None)
-        history_list = self.get_prior_values(tx_hash, as_of=tx_ts, positive_only=True)
-        if exclude_latest and history_list and not tx_hash:
-            prior_values = [v for v in history_list[:-1] if v > 0]
-        else:
-            prior_values = [v for v in history_list if v > 0]
+        history = self.get_prior_values(tx_hash, as_of=tx_ts, positive_only=True)
+        if exclude_latest and not tx_hash:
+            history = history[:-1]
+        ratio, _ = self.compare_volume(transaction.value, history)
+        return ratio
 
+    def compare_volume(self, value, history: List[float]) -> Tuple[float, Optional[dict]]:
+        """Return the scoring ratio and its observed reference in the asset's own units."""
+        if value is None or float(value) <= 0:
+            return 0.0, None
+        prior_values = [v for v in history if v > 0]
         if not prior_values:
-            return 1.0
+            # A neutral input to scoring is not evidence of a measured 1x baseline.
+            return 1.0, {"sample_count": 0}
 
         values_arr = np.array(prior_values, dtype=float)
-        if len(values_arr) >= 10:
-            baseline_ref = float(np.percentile(values_arr, self.normalization_percentile))
-        else:
-            baseline_ref = float(np.median(values_arr))
-
-        if baseline_ref <= 0:
-            return 1.0
-
-        return round(value / baseline_ref, 2)
+        percentile = self.normalization_percentile if len(values_arr) >= 10 else None
+        reference = float(np.percentile(values_arr, percentile) if percentile is not None else np.median(values_arr))
+        if reference <= 0:
+            return 1.0, None
+        ratio = round(float(value) / reference, 2)
+        return ratio, {
+            "reference": reference, "ratio": ratio, "sample_count": len(prior_values),
+            "method": "percentile" if percentile is not None else "median",
+            "percentile": percentile,
+        }
 
     def compute_traffic_rate_ratio(
         self,
@@ -202,22 +203,25 @@ class FeatureExtractor:
 
         ts_now = _as_naive_utc(timestamp)
         cutoff_time = ts_now - timedelta(hours=self.rolling_window_hours)
-        window_ts = [
-            _as_naive_utc(ts)
-            for ts, _, _ in self._history
-            if cutoff_time <= _as_naive_utc(ts) <= ts_now
-        ]
-        if len(window_ts) < 5:
+        short_cutoff = ts_now - timedelta(minutes=max(short_window_minutes, 1))
+        earliest = ts_now
+        window_count = 0
+        short_count = 1  # Include the current transaction.
+        for ts, _, _ in self._history:
+            ts = _as_naive_utc(ts)
+            if cutoff_time <= ts <= ts_now:
+                window_count += 1
+                if ts < earliest:
+                    earliest = ts
+                if ts >= short_cutoff:
+                    short_count += 1
+        if window_count < 5:
             return 1.0
 
-        earliest = min(window_ts)
         span_minutes = max((ts_now - earliest).total_seconds() / 60.0, 60.0)
         span_minutes = min(span_minutes, float(self.rolling_window_hours * 60))
         slots = max(span_minutes / float(max(short_window_minutes, 1)), 1.0)
-        baseline_per_slot = max(len(window_ts) / slots, 1.0)
-
-        short_cutoff = ts_now - timedelta(minutes=max(short_window_minutes, 1))
-        short_count = sum(1 for ts in window_ts if ts >= short_cutoff) + 1
+        baseline_per_slot = max(window_count / slots, 1.0)
         return round(float(short_count / baseline_per_slot), 3)
 
     def hydrate_from_transactions(self, transactions: Iterable[Any]) -> int:
@@ -278,48 +282,39 @@ class FeatureExtractor:
         timestamp = _as_naive_utc(getattr(transaction, "timestamp", None))
         tx_hash = getattr(transaction, "tx_hash", None)
 
-        if historical_transactions is not None:
-            paired_history = [(entry, None) for entry in historical_transactions]
-        else:
-            paired_history = list(zip(self._history, self._history_hashes))
-
-        if len(paired_history) < 5:
+        history = self._history if historical_transactions is None else historical_transactions
+        if len(history) < 5:
             return 0.0
 
+        paired_history = (zip(self._history, self._history_hashes) if historical_transactions is None
+                          else ((entry, None) for entry in historical_transactions))
         cutoff_time = timestamp - timedelta(hours=self.rolling_window_hours)
-        window_entries = []
+        burst_cutoff = timestamp - timedelta(minutes=5)
+        earliest_window = None
+        prior_outside = 0
+        short_sender_count = 1  # Include the current transaction.
         for entry, entry_hash in paired_history:
             if tx_hash and entry_hash == tx_hash:
                 continue
-            ts, s = entry[0], entry[1]
-            naive_ts = _as_naive_utc(ts)
-            if cutoff_time <= naive_ts <= timestamp and s and s != "unknown":
-                window_entries.append((naive_ts, s))
+            ts, s = _as_naive_utc(entry[0]), entry[1]
+            if not (cutoff_time <= ts <= timestamp) or not s or s == "unknown":
+                continue
+            if earliest_window is None or ts < earliest_window:
+                earliest_window = ts
+            if s == sender:
+                if ts >= burst_cutoff:
+                    short_sender_count += 1
+                else:
+                    prior_outside += 1
 
-        recent_all = len(window_entries)
-        if recent_all <= 0:
+        if earliest_window is None:
             return 0.0
-
-        recent_sender = sum(1 for _, s in window_entries if s == sender)
-        if recent_sender == 0:
+        if not prior_outside and short_sender_count == 1:
             return -1.0
 
-        burst_cutoff = timestamp - timedelta(minutes=5)
-        short_sender_count = (
-            sum(
-                1
-                for ts, s in window_entries
-                if s == sender and burst_cutoff <= ts <= timestamp
-            )
-            + 1
-        )
-        prior_outside = [
-            ts for ts, s in window_entries if s == sender and ts < burst_cutoff
-        ]
-        earliest_window = min(ts for ts, _ in window_entries)
         prior_minutes = (burst_cutoff - earliest_window).total_seconds() / 60.0
         if prior_outside and prior_minutes >= 5.0:
-            self_expected_5m = max(len(prior_outside) / (prior_minutes / 5.0), 1.0)
+            self_expected_5m = max(prior_outside / (prior_minutes / 5.0), 1.0)
         else:
             self_expected_5m = 1.0
 
@@ -413,6 +408,12 @@ class FeatureExtractor:
                 self._positive_value_history.append(numeric_value)
                 self._positive_value_hashes.append(tx_hash)
                 self._positive_value_timestamps.append(timestamp)
+
+    def rename_history_entry(self, old_hash: str, new_hash: str) -> None:
+        """Change the movement key without counting a second observation."""
+        for hashes in (self._history_hashes, self._value_hashes, self._positive_value_hashes):
+            if old_hash in hashes:
+                hashes[hashes.index(old_hash)] = new_hash
 
     def reset(self) -> None:
         """Clear rolling history."""

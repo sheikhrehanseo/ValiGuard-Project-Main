@@ -154,6 +154,13 @@ class AnomalyModel:
             extractor = self._get_or_create_extractor(key)
             return self._score(transaction, extractor=extractor)
 
+    def rename_history_entry(self, asset_address: str, old_hash: str, new_hash: str) -> None:
+        """Keep a token's rolling baseline aligned after its parent QIE transfer arrives."""
+        with self._score_lock:
+            extractor = self._asset_extractors.get(asset_address.lower())
+            if extractor is not None:
+                extractor.rename_history_entry(old_hash, new_hash)
+
     @staticmethod
     def _compute_traffic_sensitivity(traffic_rate_ratio: float) -> float:
         """Map short-window vs. 24h baseline ratio onto bounded sensitivity [0.90, 1.15]."""
@@ -212,11 +219,15 @@ class AnomalyModel:
             else:
                 historical_values = list(getattr(active_extractor, "_value_history", ()))
 
-            value_spike_ratio = (
-                active_extractor.compute_value_spike_ratio(transaction, exclude_latest=False)
-                if hasattr(active_extractor, "compute_value_spike_ratio")
-                else None
-            )
+            volume_comparison = None
+            if hasattr(active_extractor, "compare_volume"):
+                value_spike_ratio, volume_comparison = active_extractor.compare_volume(
+                    transaction.value, historical_values
+                )
+            elif hasattr(active_extractor, "compute_value_spike_ratio"):
+                value_spike_ratio = active_extractor.compute_value_spike_ratio(transaction, exclude_latest=False)
+            else:
+                value_spike_ratio = None
             traffic_rate_ratio = (
                 active_extractor.compute_traffic_rate_ratio(tx_ts)
                 if hasattr(active_extractor, "compute_traffic_rate_ratio")
@@ -336,6 +347,7 @@ class AnomalyModel:
                 "inference_latency_ms": inference_latency_ms,
                 "flagged_wallet_match": watchlist_match is not None,
                 "traffic_sensitivity": traffic_sensitivity,
+                "volume_comparison": volume_comparison,
             }
 
         except Exception as exc:  # noqa: BLE001
