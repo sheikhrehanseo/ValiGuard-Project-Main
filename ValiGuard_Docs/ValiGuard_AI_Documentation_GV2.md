@@ -24,9 +24,9 @@ From a software engineering perspective, monitoring is a problem of integrating 
 
 ## 1.2 Executive Summary
 
-ValiGuard AI is an off-chain monitoring system for QIE Network V3 validator operators and security analysts. It combines node setup, network observation, anomaly detection, and alert investigation. An operator can verify the monitoring endpoint, examine a movement against earlier activity in the same asset, and determine whether an alert still requires review.
+ValiGuard AI addresses a practical problem for QIE Network V3 validator operators and security analysts. A node can confirm a transfer without explaining whether its amount is unusual for the asset. The project combines automated validator deployment and synchronization with tools for observing, assessing, and investigating transactions.
 
-The software collects pending and included transactions from available providers. It decodes supported transfers, assigns stable movement identifiers, and stores a risk assessment whenever inference succeeds. A browser console presents committed events alongside searchable history. Analysts may file independent reports through the application programming interface. An authorized operator may close one report or a selection.
+The proposed system continuously captures pending and confirmed transactions from the QIE mainnet. A machine learning engine compares each transaction with historical activity and assigns a risk score from 0 to 100. A threshold breach triggers an immediate Medium, High, or Critical notification. The dashboard presents a color-coded transaction feed and live bridge traffic charts. Analysts can retrieve past alerts and examine why each transaction was flagged.
 
 The expected outcome is a shorter, more reproducible investigation. A reviewer should be able to establish what the monitor saw, which evidence was missing, why a report opened, and how the latest assessment differs. Early warning depends on the visibility of pending traffic. The available evaluation measures classification on a defined test set. Sustained mainnet coverage and delivery time require separate field measurements.
 
@@ -38,12 +38,14 @@ The project also provides a reproducible way to examine the relationship between
 
 ## 1.4 Objective
 
-The primary objective is to support evidence-based review of bridge activity visible to a QIE validator. Four operational objectives make that aim measurable.
+The primary objective is to help QIE validators identify and investigate unusual network activity. The six objectives follow the functional scope of the project proposal (ValiGuard AI Project Team, 2025).
 
-1. **Measure observation coverage.** Seek complete coverage of eligible QIE mainnet bridge transactions. Compare distinct observed parent hashes with an independent list for the same block interval. Report sources that could not supply pending or execution evidence.
-2. **Assess unusual behavior.** Estimate risk on a scale from 0 to 100 using amount, sender activity, and time. Target an inference duration below 100 milliseconds per assessment and preserve enough evidence to explain each result.
-3. **Support investigation.** Present node reachability, synchronization, voting power, source health, traffic, risk, and alert history together. Enable a reviewer to trace a specific payment from the live list to its saved assessment and associated reports.
-4. **Make deployment repeatable.** Automate target selection, resource checks, and QIE node preparation in Python. Distinguish successful configuration, successful startup, and verified synchronization in the setup result.
+1. **Automate node orchestration.** Use executable Python scripts to deploy a QIE validator node and manage its synchronization with the blockchain.
+2. **Observe mainnet transactions.** Continuously collect pending and confirmed transactions through the QIE mempool and standard remote procedure call (RPC) interfaces.
+3. **Quantify anomalous behavior.** Assign every ingested transaction a dynamic risk score from 0 to 100 based on statistical deviations from established historical baselines.
+4. **Notify reviewers immediately.** Detect breaches of predefined risk thresholds and label each alert as Critical, High, or Medium.
+5. **Visualize live activity.** Display a continuously updated transaction feed with a risk color for each entry and real-time charts of overall bridge traffic.
+6. **Support historical audits.** Retain flagged events, provide access to past alerts, and explain why each transaction was flagged.
 
 Coverage requires an explicit denominator. Let $B$ be the set of eligible bridge transaction hashes independently established for a fixed interval, and let $O$ be the set of observed parent hashes for that interval. For a nonempty reference set, equation (1.1) defines the percentage observed.
 
@@ -78,11 +80,11 @@ Table 1.1 compares Forta as Competitor A and Hypernative as Competitor B with th
 | Feature | Competitor A | Competitor B | Proposed Solution |
 | --- | --- | --- | --- |
 | Product | Forta | Hypernative | ValiGuard AI |
-| Starting point | A developer defines a detection bot. | A team defines assets, risks, and response policies. | An operator selects a QIE endpoint and checks its visibility. |
-| Evidence examined | Scan nodes supply transactions, blocks, and alerts. | Monitoring combines network activity with broader risk signals. | Pending entries, blocks, logs, receipts, and explorer observations describe a movement. |
-| Detection method | A bot evaluates its programmed conditions. | The platform combines behavioral analysis and policy checks. | An Isolation Forest evaluates six features with additional contextual rules. |
-| Review unit | A bot emits a finding for a matching condition. | A monitored event may initiate a configured response. | Each alert refers to one movement and retains its own review status. |
-| Operator response | Subscribers consume findings through feeds. | Configured policies can trigger automated action. | An operator inspects supporting evidence and resolves selected reports. |
+| Starting point | A developer defines a detection bot. | A team defines assets, risks, and response policies. | Python scripts deploy a QIE validator node and manage synchronization. |
+| Evidence examined | Scan nodes supply transactions, blocks, and alerts. | Monitoring combines network activity with broader risk signals. | The pipeline observes pending and confirmed QIE mainnet transactions through mempool and RPC connections. |
+| Detection method | A bot evaluates its programmed conditions. | The platform combines behavioral analysis and policy checks. | The engine scores deviations from historical baselines on a scale of 0 to 100. |
+| Review unit | A bot emits a finding for a matching condition. | A monitored event may initiate a configured response. | A threshold breach prompts an immediate Critical, High, or Medium notification. |
+| Operator response | Subscribers consume findings through feeds. | Configured policies can trigger automated action. | Reviewers use a live color-coded feed, bridge traffic charts, and a searchable history of flagging reasons. |
 | Evaluation focus | A developer can test bot behavior on selected inputs. | Teams can inspect transactions and evaluate policies. | Tests check source visibility, movement identity, score boundaries, and review history together. |
 
 The comparison establishes a design priority for the project. A useful investigation should survive a change in how a provider describes the transaction. An alert opened before settlement must remain traceable after a receipt reveals additional token movements. This requirement influences both the database keys and the way the console retrieves related records.
@@ -95,26 +97,26 @@ Table 1.2 identifies gaps in a workflow assembled from separate node, explorer, 
 
 | Area | Existing Situation | Gap | How the Project Addresses It |
 | --- | --- | --- | --- |
-| Node readiness | A process starts and returns a height. | The height alone cannot establish synchronization. | The status service reports the available synchronization evidence and preserves an unknown result. |
+| Node readiness | An operator installs the client and checks its height manually. | Starting a process provides limited evidence of synchronization. | Python scripts automate deployment and manage synchronization with QIE. |
 | Early warning | A gateway may return included transactions for a pending request. | Reviewers may assume that pending activity is visible. | Independent readers check inclusion evidence and report feed availability. |
 | Identity | A receipt contains multiple transfers under one hash. | A hash alone cannot identify the disputed payment. | Stable row IDs and event suffixes identify movements within the parent. |
 | Asset quantities | Contracts expose different decimal precision. | Raw integers are unsuitable for comparison across tokens. | The decoder retains the asset identity and leaves unresolved quantities unknown. |
 | Historical context | New evidence can change the score. | Replacing a reason obscures the original decision. | The detection retains the first qualifying trigger and the latest assessment. |
 | Risk interpretation | No model result may be available. | A default zero would suggest low risk. | The system retains unscored rows and retries assessment after recovery. |
-| Operational review | Several people can report the same transfer. | Closing every report by hash can discard independent concerns. | Operators resolve explicitly selected alert IDs. |
-| Traffic measurement | A transfer appears in several feeds. | Totals may include duplicate observations or incompatible units. | Analytics separates distinct parents, movements, observed QIE, and settled bridge QIE. |
+| Timely review | An analyst periodically checks an explorer for unusual amounts. | A threshold breach may remain unnoticed between checks. | The service issues immediate notifications at three severity levels. |
+| Traffic measurement | An explorer lists individual transactions. | The list obscures changes in aggregate bridge activity. | The dashboard combines a live, color-coded feed with real-time bridge traffic charts. |
 
 An important residual gap concerns external verification. The system can recognize a transfer involving a configured bridge and observe its QIE execution result. Proving that the intended beneficiary received the correct asset on another chain requires a second source of settlement evidence. The present design leaves that question open.
 
 ## 1.9 Proposed Solution
 
-ValiGuard AI combines an independent setup utility with a monitoring service and a browser console. The utility prepares a supported host or checks an existing endpoint. The service samples enabled pending feeds independently of block processing. It uses execution results and explorer observations to enrich each record as more information becomes available.
+ValiGuard AI combines a Python setup utility, a monitoring service, and a browser console. In the full deployment workflow, the utility prepares a supported host, starts the QIE validator node, and manages synchronization. The service monitors pending traffic separately from confirmed mainnet activity. It uses execution results to refine earlier observations when more evidence becomes available.
 
-The scoring service selects a history for the relevant asset. An Isolation Forest estimates how readily a feature vector can be isolated from the learned distribution (Liu et al., 2008). As in broader unsupervised anomaly detection workflows, combining statistical isolation scores with explicit domain context improves interpretability for operational triage (Chandola et al., 2009). The application therefore applies explicit rules for traffic intensity, unusually large amounts, and watchlist matches. A detection records the resulting score and context. Qualifying results generate an automatic alert that a reviewer can compare with later evidence.
+The scoring service selects a history for the relevant asset. An Isolation Forest estimates how readily a feature vector can be isolated from the learned distribution (Liu et al., 2008). Domain context helps an analyst interpret statistical deviations (Chandola et al., 2009). The application therefore applies explicit rules for traffic intensity, unusually large amounts, and watchlist matches. A detection records the resulting score and context. Qualifying results generate an automatic alert that a reviewer can compare with later evidence.
 
 For example, suppose a confirmed bridge transaction pays 3 QIE and transfers two different tokens. The traffic view counts one parent transaction. The review list can show three movements, each with a separate identifier. Only the 3 QIE contributes to the confirmed native bridge amount. If one token has unknown precision, the reviewer can still inspect the contract and execution state without treating the missing quantity as zero.
 
-The application commits related records before sending updates. A reviewer who reconnects can obtain the same evidence through history queries. This division of responsibilities makes the system useful during both live observation and retrospective analysis. Chapter 2 specifies the conditions under which each result is valid.
+The application commits related records before sending updates. When a score crosses an alert threshold, the notification identifies the severity so that an analyst can prioritize the transfer. The analyst can compare the color-coded feed with a chart of overall bridge traffic and reopen the original explanation through a history query. Chapter 2 defines the functional scope and the conditions for evaluating these results.
 
 <!-- PAGE BREAK -->
 
@@ -134,7 +136,7 @@ A monitoring service must specify what to do when a provider returns incomplete 
 
 ## 2.1 Introduction
 
-The specification draws on the project’s updated Phase I documentation, implementation, and recorded evaluation artifacts (ValiGuard AI Project Team, 2026). The software requirement specification (SRS) defines the observable behavior of the monitoring service and the constraints under which that behavior can be evaluated. It uses the same terms for operator actions, recorded entities, and returned results throughout the document.
+The project proposal defines the six functional requirements of ValiGuard AI (ValiGuard AI Project Team, 2025). The Phase I documentation, implementation, and evaluation artifacts describe how the project addresses them (ValiGuard AI Project Team, 2026). This software requirement specification (SRS) distinguishes the behavior specified in the proposal from implementation choices and the evidence available for assessment.
 
 ### 2.1.1 Purpose
 
@@ -144,9 +146,9 @@ For the BS Software Engineering final year project in the Department of Software
 
 ### 2.1.2 Scope
 
-The system monitors the QIE side of transfers. It reads available Tendermint and Ethereum Virtual Machine (EVM) observations, decodes supported messages, reconciles evidence, and assigns risk to individual movements. A bridge registry and validator records supply operational context. The application maintains transaction history, detections, and alerts in a relational database.
+The scope covers automated deployment and synchronization of a QIE validator node, continuous observation of pending and confirmed QIE mainnet transactions, historical anomaly scoring, real-time alerting, dashboard visualization, and retrospective analysis of flagged transactions. The observation boundary is the QIE side of a transfer.
 
-The browser provides public health information and protected analytical views. Authenticated clients may submit observations or manual reports. Operator permission controls alert closure. A separate protected interface can relay a previously signed transaction on an explicit request. Monitoring and alert generation never initiate such a submission.
+The implementation uses Tendermint and Ethereum Virtual Machine (EVM) interfaces to interpret transactions. A single parent can contain several transfers or Inter-Blockchain Communication (IBC) messages. Movement identifiers, receipt processing, wallet sessions, and database recovery support the six functions. Their specific implementations are described in Chapters 4, 6, and 8.
 
 The project excludes autonomous blocking, reversal, formal contract verification, full reconstruction of other chains, deployment of non-QIE consensus clients, and native mobile applications. Starting a node does not register a funded validator. Active membership requires an independent chain decision. The browser supports narrow screens through a responsive layout.
 
@@ -193,7 +195,7 @@ Table 2.1 defines the abbreviations used in the technical discussion. Table 2.2 
 | Isolation Forest | An ensemble of randomized trees uses the relative ease of isolating observations to identify unusual examples. |
 | Mempool | A provider exposes its local view of transactions awaiting inclusion. A supported empty response differs from an unavailable method. |
 | Movement | One decoded transfer or observed message occupies one row in `transactions`. |
-| Node orchestration | The setup utility coordinates installation, configuration, optional startup, and synchronization checks. |
+| Node orchestration | Executable Python scripts automate deployment and manage node synchronization with the QIE blockchain. |
 | Parent transaction | The chain-level transaction groups movements that arise from the same execution. |
 | `qied` | The QIE Network V3 daemon and command-line client provide node operations. |
 | Risk score | An integer between 0 and 100 expresses review priority. A missing score indicates unavailable inference. |
@@ -216,15 +218,15 @@ The Next.js console reads JSON records and listens for Socket.IO events. An opti
 
 ### 2.2.2 Product Functions
 
-The utility resolves a deployment target, prepares the selected environment, and reports synchronization evidence. The worker collects observations, separates individual transfers, and retains newly available execution details. The model evaluates a movement, the scoring service records a detection, and the alert policy decides whether to open or update an investigation.
+The automated node orchestration module establishes the validator environment. The ingestion pipeline then reads pending and confirmed mainnet transactions. For each transaction, the anomaly scoring engine evaluates statistical deviations from historical activity. The alerting mechanism monitors the resulting score and immediately classifies and announces a threshold breach.
 
-A reviewer can pause a list, examine saved evidence, inspect all reports for a single movement, and compare seven days of traffic. An operator can close selected reports. The Profile view exposes session permissions, QIE news provides built-in articles, and Contact support opens a local message composer at `/contact`.
+The dashboard presents current activity through risk colors and live charts. Historical analysis answers a different question. An analyst looking back at an alert needs the evidence that originally led to the flag, even if the transaction has since been reassessed.
 
 ### 2.2.3 User Characteristics
 
 A validator operator understands node configuration, endpoint selection, and the difference between synchronization and active voting. A security analyst needs to interpret token quantities, timestamps, risk tiers, and alert origins. A researcher needs the evaluation split, model version, and counting rules to reproduce an analysis. These users may share the same views while holding different permissions.
 
-An unauthenticated visitor can check public status. A signed-in reviewer can examine protected history and submit a manual report through the API. The server checks the operator policy separately when a client requests resolution. Host access to run the setup utility is independent of wallet authentication.
+The deployment operator needs access to the host. Reviewers use an authenticated session to inspect the live feed and past alerts in the reference implementation. The setup utility and the browser use separate credentials because they operate in different environments.
 
 ### 2.2.4 Constraints
 
@@ -244,9 +246,9 @@ Live authentication requires a compatible browser wallet. The server issues a ch
 
 ### 2.2.6 Apportioning of Requirements
 
-**Phase I covers architecture and orchestration.** The initial deliverables comprise the relational schema, migrations, node setup utility, Flask resources, and wallet-enabled console. Verification at this stage concerns installation, endpoint selection, identity, permissions, and the ability to retrieve committed data.
+**Phase I establishes the operating environment.** The design assigns FR-01 to the Python deployment utility. The first phase also establishes the interfaces between the node, the transaction store, and the console that the remaining functions use.
 
-**Phase II covers inference and live integration.** The integrated implementation includes the trained detector, concurrent pending readers, receipt and explorer reconciliation, authenticated event delivery, analytics, and investigation tools. A separate demonstration mode supports repeatable evaluation without live ingestion. The final acceptance work includes comparison with an independent block inventory and sustained timing tests under documented workloads.
+**Phase II integrates observation and review.** FR-02 supplies live evidence to FR-03. FR-04 evaluates the resulting scores. FR-05 presents current activity, and FR-06 retrieves earlier alerts and their explanations. This allocation identifies implementation dependencies. Section 5.3.5 evaluates each function separately.
 
 ## 2.3 Specific Requirements
 
@@ -254,37 +256,20 @@ Each functional requirement identifies a result that can be observed independent
 
 ### 2.3.1 Functional Requirements
 
-Table 2.3 defines the functional contract. A request to review a report and a request to close it use distinct permission checks. Similarly, the automated alert policy and the creation of a manual report have different triggers and postconditions. The separate identifiers allow the test suite to verify each decision independently.
+Table 2.3 assigns one identifier to each of the six numbered items in the proposal, in the original order. The descriptions retain all fourteen supporting statements (ValiGuard AI Project Team, 2025). The input, output, and workflow columns show how an evaluator can observe each function.
 
 *Table 2.3: Functional requirements and observable results*
 
 | ID | Name | Description | Input | Output | Basic Workflow |
 | --- | --- | --- | --- | --- | --- |
-| FR-01 | Prepare the Node Host | The setup utility shall select a deployment target and check native prerequisites before installing `qied`. | Target, operating system, resources, binary source | Plan or preparation result | Resolve the target, preview it if requested, check capacity, and verify the binary. |
-| FR-02 | Configure and Verify a Node | The utility shall apply target-specific configuration and check synchronization at the selected endpoint. | Moniker, chain ID, home, peers, ports, genesis, start and wait options | Deployment and synchronization report | Prepare files, start when requested, and probe the local or remote endpoint. |
-| FR-03 | Report Service and Feed Health | The public service shall distinguish node reachability, height, synchronization, detector readiness, and individual source health. | Status request and provider responses | Health payload with known and unknown states | Read telemetry, inspect worker signals, and return available evidence. |
-| FR-04 | Collect Network Observations | The worker shall read pending feeds independently and obtain block, execution, explorer, and registry evidence. | Enabled endpoints, checkpoints, polling interval | Source observations and progress markers | Sample providers, check inclusion, collect results, and advance completed heights. |
-| FR-05 | Decode Asset Movements | The decoder shall distinguish native payments, token events, and supported Cosmos and IBC messages. | Transaction bytes, events, metadata | Movement keys, parties, routes, units, and amounts | Identify the parent, decode each transfer, check precision, and assign event keys. |
-| FR-06 | Reconcile and Persist Movements | The worker shall merge material changes, preserve row identity, and commit related evidence atomically. | Movement key, outcome, existing rows | Committed record or duplicate decision | Match the row, reconcile status and metadata, stage related changes, and commit. |
-| FR-07 | Extract Asset-Specific Features | The model shall select prior observations of the same asset and construct six inputs without self-comparison. | Identity, amount, sender, UTC time, bounded history | Feature vector and reference evidence | Select an extractor, filter history, calculate inputs, and update the rolling sample. |
-| FR-08 | Score Movements and Recover Missing Results | The scorer shall bound risk from 0 to 100, preserve prior valid results on failure, and retry unscored rows. | Features, detector, traffic, watchlist, prior score | Score with context or an unscored record | Evaluate the detector, apply contextual rules, and retry eligible records after recovery. |
-| FR-09 | Manage Automatic Alerts | The scorer shall open, revise, or close the linked automatic report while preserving independent manual reports. | Current tier and prior alert link | New, updated, closed, or unchanged report | Locate the linked alert, apply the threshold, and retain closure decisions. |
-| FR-10 | Classify Risk Severity | The system shall assign a common tier to every valid score across ingestion, storage, and presentation. | Available score | Low, Medium, High, or Critical tier and flag | Compare the score with 80, 60, and 40 and return the first matching tier. |
-| FR-11 | Preserve Assessment Evidence | The system shall retain the current explanation and the first qualifying trigger for later inspection. | Risk, confidence, version, features, status, alert ID | Detection and trigger evidence | Read existing evidence, preserve the trigger, and update the current assessment. |
-| FR-12 | Review the Movement Feed | The console shall combine paginated history with committed updates and provide exact movement details. | Session, filters, events, page, selected ID | Current or paused list and saved evidence | Read recent rows, merge events, pause or resume, and open a selected movement. |
-| FR-13 | Monitor Validator Operations | The console shall present node, transport, and model status alongside validator power, stake, and available uptime. | Health, registry, consensus data, connection state | Status indicators and validator directory | Combine source status with chain power or its labeled API fallback. |
-| FR-14 | Analyze Traffic and Risk | The system shall distinguish parent traffic, movement counts, settled bridge amounts, risk distribution, and timing. | Seven daily buckets, route data, detections, event timing | Charts, route details, model metrics, and latency summaries | Group by date and unit, deduplicate parents, and summarize valid samples. |
-| FR-15 | Investigate Alert History | The API and console shall support filters and exact searches that separate the trigger from the latest assessment and preserve report origins. | Session, alert or movement ID, filters, page | Matching reports and total | Validate filters, order matches, and compare original and current reasons. |
-| FR-16 | Authenticate a Wallet Session | The server shall verify a signed single-use challenge and enforce session validity on protected interfaces. | Address, nonce, signature, token | Timed session and permission state | Issue a challenge, verify the signer, issue a token, and authorize requests. |
-| FR-17 | Record a Manual Alert | The service shall accept authenticated reports independently of the model and support previously unseen hashes. | Hash, actionable severity, reason | Distinct manual alert and movement link | Validate the report, locate or create its parent, and commit a new alert. |
-| FR-18 | Resolve Selected Alerts | The service shall restrict individual and bulk closure to authorized operators. | Operator session and selected alert IDs | Resolution state or bulk count and IDs | Verify authority, update matching records, and announce committed closures. |
-| FR-19 | Assess Submitted Transactions | The API shall score submitted observations and provide a threshold decision for valid cross-chain requests. | Authenticated hash, amount, route, optional parties | Stored result, advisory decision, or explicit error | Validate inputs, reject duplicates, invoke shared scoring, and return the route-specific result. |
-| FR-20 | Distribute Committed Events | The service shall deliver live updates to eligible sessions and send configured alert notifications asynchronously. | Committed data, status samples, recipients | Socket.IO events and optional webhook requests | Check session eligibility, emit events, and dispatch eligible notifications. |
-| FR-21 | Retrieve Account and Validator Details | The QIE interface shall expose available account balances and restrict detailed validator queries to authenticated clients. | Address or protected validator request | Balance or validator information | Select the provider query, apply the access rule, and report available data. |
-| FR-22 | Relay a Signed Transaction | The protected service shall check the format of a supplied signed EVM payload and relay it to the node. | Authenticated request and signed hexadecimal bytes | Provider response or validation error | Check the envelope, forward the signed bytes, and report the node response. |
-| FR-23 | Launch an Isolated Monitoring Session | The launcher shall separate live and demonstration data and restrict simulation to demonstration mode. | Mode, database URLs, startup options | Ready services or explicit startup failure | Validate isolation, migrate the selected database, start services, and optionally start the simulator. |
+| FR-01 | Automated Node Orchestration Module | The system must provide executable Python scripts to fully automate the deployment process of a QIE validator node. The system must automatically handle the synchronization process of the validator node with the QIE blockchain network. | Host configuration and QIE network settings | A deployed, synchronized validator node | Run the Python scripts, deploy the node, and manage synchronization with QIE. |
+| FR-02 | Real-Time Data Ingestion Pipeline | The backend system must continuously ingest live transaction data directly from the QIE mainnet. The system must establish connections to monitor both the network's mempool and standard RPC interfaces in real time to capture pending and confirmed transactions. | Live QIE mempool and RPC data | Pending and confirmed transactions | Maintain both connections and ingest live observations continuously. |
+| FR-03 | AI-Powered Anomaly Scoring Engine | The integrated machine learning engine must process every ingested transaction to dynamically compute a quantitative risk score. The system must restrict this calculated risk score to a standardized range of 0 to 100. The system must evaluate and assign this score based on the transaction's statistical deviation from established historical baselines. | Each ingested transaction and its historical baseline | A risk score from 0 to 100 | Measure statistical deviation and calculate the score for each transaction. |
+| FR-04 | Real-Time Alerting Mechanism | The system must monitor transaction risk scores and trigger instant notifications the moment predefined security thresholds are breached. The system must automatically classify and label all triggered alerts into three distinct severity tiers (Critical, High, or Medium). | Transaction risk scores and predefined thresholds | Immediate notifications labeled Critical, High, or Medium | Detect a threshold breach, assign the severity, and notify the reviewer. |
+| FR-05 | Unified Dashboard Visualization | The frontend interface must render a live, continuously updating feed of network transactions. The dashboard must apply intuitive, color-coded visual indicators to represent the specific risk level of each transaction in the feed. The system must generate and display real-time graphical charts illustrating overall bridge traffic. | Live transactions, risk levels, and bridge activity | A color-coded feed and real-time traffic charts | Refresh the feed, color each entry by risk, and update the charts. |
+| FR-06 | Historical Analysis and Auditing | The system must retain a database of flagged events and allow users to actively query past alerts. The system must display the explicit contextual reasoning behind every flagged transaction, such as indicating a “10x volume spike,” to assist in manual auditing. | Flagged transactions, their reasons, and a user query | Stored events and past alerts with explanations | Save each flagged event, retrieve matching alerts, and display the reason for each flag. |
 
-The collection and scoring functions may proceed without a signed-in browser. The user-facing functions rely on the records produced by those background operations. FR-09 governs the automatic alert lifecycle, including its interaction with a separate manual report under FR-17. FR-15 retrieves evidence for review, while FR-18 governs the resulting closure decision.
+The proposal specifies three alert tiers. The implementation also uses Low to describe risk below the alert threshold and an unscored state when the model cannot return a result. Neither state is an alert tier. An unscored transaction remains outstanding when evaluating FR-03, even if ingestion has succeeded.
 
 ### 2.3.2 System Requirements
 
@@ -343,970 +328,287 @@ The chapter identifies the external roles, defines the boundary of the monitorin
 
 # Chapter 3: Use Case Analysis
 
-A validator may deploy a node, investigate a movement, and close a report during the same session. Each of these actions has a different precondition and leaves different evidence. The following use cases separate these responsibilities so that an evaluator can follow a single decision from its initiating actor to its observable outcome.
+A validator operator uses the deployment scripts to establish a synchronized node. The network supplies transactions, and an analyst uses the resulting scores, alerts, and traffic charts to investigate unusual behavior. This chapter traces each of these goals to one proposal requirement.
 
 ## 3.1 Introduction
 
 A use case describes a goal at the boundary of ValiGuard AI. For an interactive function, a person or API client requests an outcome. For automatic processing, an external provider supplies the initiating evidence, or a reviewer is the beneficiary of the processing. The internal worker, detector, and database appear as collaborating components in Chapter 4.
 
-A success condition concerns the result within the system’s control. A monitoring action can succeed by reporting that synchronization is unknown. A request for a definitive validation decision cannot succeed without a score. This distinction guides the exception and recovery paths.
+A use case reaches its main postcondition when its specified result is observable. For example, a setup log can show that the node process started while the node is still catching up. In that situation, the log helps diagnose progress, but synchronization remains incomplete. The use cases record such outcomes separately from success.
 
 ## 3.2 Actors
 
-The roles below identify responsibilities. One person may act in several capacities. Having access to a deployment host does not establish a wallet session, and a signed-in session does not necessarily confer operator privileges.
+Three roles participate in the six use cases. The operator and the analyst may be the same person. The network supplies external observations independently of either person’s actions.
 
-- **Deployment and validator operators.** These users select targets, configure endpoints, verify readiness, interpret telemetry, and exercise authorized resolution controls.
-- **Visitors and account viewers.** These users examine public status and available account information before authentication.
-- **Reviewers, analysts, and auditors.** These users inspect protected movements, assess the reliability of a comparison, trace report origins, and evaluate aggregate activity. An authenticated reporter may also submit a manual concern.
-- **Wallet holders and signers.** The holder initiates access. The signer returns a signature over the issued message. The server evaluates the recovered address and the applicable permission policy.
-- **API clients and subscribers.** These clients submit observations, request an advisory result, relay signed bytes on explicit instruction, or receive live events. A configured webhook receiver accepts independent notifications.
-- **External hosts and QIE providers.** Deployment hosts supply platform and resource information. QIE nodes, explorers, registries, and token contracts supply the observations needed for execution, normalization, and validator statistics.
+- **Validator operator.** The operator initiates the Python deployment scripts on the selected host and examines the synchronization outcome.
+- **QIE mainnet.** Network peers provide synchronization data. Mempool and RPC interfaces expose pending transactions, blocks, and execution evidence.
+- **Security analyst.** The analyst receives risk notifications, monitors the transaction feed and charts, and queries the stored reasons for past alerts. An auditor performs the same review role when examining a historical interval.
 
 ## 3.3 System-Wide Use Case Diagram
 
-Figure 3.1 groups the use cases by the goal served. The links describe responsibility and data supply. The arrangement of the groups does not prescribe an execution sequence.
+Figure 3.1 shows the six functions within the ValiGuard AI boundary. The labeled links identify each participant’s contribution or the result that the participant receives. The order of execution appears in the behavioral models in Chapter 4.
 
 ```mermaid
 flowchart LR
+    O["Validator operator"]
+    Q["QIE mainnet"]
+    A["Security analyst"]
     subgraph SYS["ValiGuard AI"]
-        subgraph H["Host and access"]
-            direction TB
-            U1(["UC-01 Prepare the Node Host"])
-            U2(["UC-02 Configure and Verify a Node"])
-            U3(["UC-03 Report Service and Feed Health"])
-            U16(["UC-16 Authenticate a Wallet Session"])
-            U21(["UC-21 Retrieve Account and Validator Details"])
-            U23(["UC-23 Launch an Isolated Monitoring Session"])
-            U1 ~~~ U3 ~~~ U21
-            U2 ~~~ U16 ~~~ U23
-        end
-        subgraph I["Observation"]
-            direction TB
-            U4(["UC-04 Collect Network Observations"])
-            U5(["UC-05 Decode Asset Movements"])
-            U6(["UC-06 Reconcile and Persist Movements"])
-            U4 ~~~ U6
-        end
-        subgraph R["Assessment"]
-            direction TB
-            U7(["UC-07 Extract Asset-Specific Features"])
-            U8(["UC-08 Score Movements and Recover Missing Results"])
-            U9(["UC-09 Manage Automatic Alerts"])
-            U10(["UC-10 Classify Risk Severity"])
-            U11(["UC-11 Preserve Assessment Evidence"])
-            U7 ~~~ U9 ~~~ U11
-            U8 ~~~ U10
-        end
-        subgraph V["Review"]
-            direction TB
-            U12(["UC-12 Review the Movement Feed"])
-            U13(["UC-13 Monitor Validator Operations"])
-            U14(["UC-14 Analyze Traffic and Risk"])
-            U15(["UC-15 Investigate Alert History"])
-            U18(["UC-18 Resolve Selected Alerts"])
-            U12 ~~~ U14 ~~~ U18
-            U13 ~~~ U15
-        end
-        subgraph K["Client services"]
-            direction TB
-            U17(["UC-17 Record a Manual Alert"])
-            U19(["UC-19 Assess Submitted Transactions"])
-            U20(["UC-20 Distribute Committed Events"])
-            U22(["UC-22 Relay a Signed Transaction"])
-            U17 ~~~ U20
-            U19 ~~~ U22
-        end
+        direction TB
+        U1(["UC-01 Automated Node Orchestration Module"])
+        U2(["UC-02 Real-Time Data Ingestion Pipeline"])
+        U3(["UC-03 AI-Powered Anomaly Scoring Engine"])
+        U4(["UC-04 Real-Time Alerting Mechanism"])
+        U5(["UC-05 Unified Dashboard Visualization"])
+        U6(["UC-06 Historical Analysis and Auditing"])
     end
-    AH["Operator or visitor"] -->|uses| H
-    AI["QIE providers"] -->|supply evidence| I
-    AR["Analyst"] -->|examines| R
-    AV["Reviewer or operator"] -->|reviews| V
-    AK["API client"] -->|exchanges data| K
-    Wallet["Wallet signer"] -->|signs| H
-    K -->|alerts| Receiver["Webhook receiver"]
+    O <-->|Setup and status| U1
+    Q -->|Chain data| U1
+    Q -->|Pending and confirmed| U2
+    Q -->|Ingested activity| U3
+    U3 -->|Scores| A
+    U4 -->|Alerts| A
+    U5 <-->|Live views| A
+    U6 <-->|Queries and reasons| A
 ```
 
-*Figure 3.1: System-wide use cases and external actors*
+*Figure 3.1: System-wide use cases for the six proposal requirements*
 
-The five groups contain all 23 use cases. The host group establishes an operating environment and an identity. Observation supplies movement evidence to assessment. Reviewers use the resulting records through the console, while client services expose submissions and notifications. The operator check on UC-18 applies even when the same user can already inspect a report under UC-15.
+The operator begins deployment, and the QIE network supplies both synchronization and transaction data. The scoring engine processes ingested observations without a separate analyst request. A notification draws attention to a threshold breach. The analyst can inspect the live context or retrieve the original basis for a flag at a later time.
 
-## 3.4 Detailed Use Case Scenarios
+## 3.4 Use Case Descriptions
 
-Each scenario identifies one primary requirement. The central oval in each diagram represents that goal. Supporting ovals identify necessary or conditional work within the same boundary. The adjacent table specifies the contract, including what must remain true after an error. A beneficiary shown on an automated case need not initiate the underlying background job.
+Each use case has the same numeric suffix and name as its corresponding entry in Table 2.3. The descriptions distinguish the main outcome, valid variations in how evidence arrives, and exceptions that prevent completion. The scenarios following the tables explain how to judge the outcome in a particular operating context.
 
-### 3.4.1 UC-01: Prepare the Node Host
+### 3.4.1 UC-01: Automated Node Orchestration Module
 
-Figure 3.2 shows how a host supplies evidence for target selection under FR-01. Table 3.1 distinguishes preview from installation.
+Figure 3.2 shows the operator initiating automated deployment and the network supplying the data needed to synchronize the new node.
 
 ```mermaid
 flowchart LR
-    A["Validator operator"]
-    B["Deployment host"]
-    subgraph VG["ValiGuard AI"]
-        U(["UC-01 Prepare the Node Host"])
-        P(["Check native prerequisites"])
-        R(["Inspect deployment plan"])
-        U -->|involves| P
-        U -->|supports| R
+    O["Validator operator"]
+    Q["QIE mainnet"]
+    subgraph SYS["ValiGuard AI"]
+        direction TB
+        U1(["UC-01 Automated Node Orchestration Module"])
     end
-    A -->|Requests setup| U
-    B -->|Supplies capacity and platform| U
+    O -->|Starts deployment| U1
+    Q -->|Supplies chain data| U1
+    U1 -->|Synchronization result| O
 ```
 
-*Figure 3.2: UC-01: Prepare the Node Host*
+*Figure 3.2: UC-01: Automated Node Orchestration Module*
 
-The operator establishes whether the selected host can support a native installation before changing node configuration. A preview also exposes an unintended target choice, such as a remote endpoint selected by automatic detection.
+The scripts coordinate installation and startup on the selected host. Once the daemon can communicate with peers, it follows the chain until the synchronization check reports that it has caught up. The operator receives the result without having to configure each stage manually.
 
-*Table 3.1: UC-01: Prepare the Node Host*
+Table 3.1 distinguishes a complete deployment from a preliminary configuration check.
+
+*Table 3.1: UC-01: Automated Node Orchestration Module*
 
 | Field | Specification |
 | --- | --- |
 | Use Case ID | UC-01 |
 | Related Requirement | FR-01 |
-| Use Case Name | Prepare the Node Host |
-| Actors | Validator operator and deployment host |
-| Description | The operator needs a reliable decision about where the node will run and whether native preparation can proceed. |
-| Preconditions | The operator can invoke the CLI and identify the intended host. Native installation requires a compatible binary source. |
-| Main Flow | Read the target and available runtimes. Resolve the host. For native installation, check processor count, memory, and disk space. Obtain the binary and verify that it runs. |
-| Alternative Flows | A dry run returns the selected target before installation. Docker, WSL, and remote targets use their own preparation paths. |
-| Exceptions | Insufficient resources, an unavailable binary, or a failed executable check stops native preparation. The operator must correct the reported condition. |
-| Postconditions | The result identifies the target and preparation outcome. A preview leaves the deployment unchanged. |
+| Use Case Name | Automated Node Orchestration Module |
+| Actors | Validator operator and QIE mainnet. |
+| Description | Executable Python scripts deploy a QIE validator node and manage its synchronization with the network. |
+| Preconditions | The operator has access to a supported host, the deployment scripts, and the network settings for QIE. The host can reach the required installation sources and peers. |
+| Main Flow | 1. The operator invokes the full deployment workflow. 2. The scripts prepare the host and configure the QIE client. 3. The scripts start the node and initiate synchronization. 4. The node exchanges chain data with peers. 5. The scripts confirm that synchronization has completed. |
+| Alternative Flows | If a compatible client already exists, the scripts can use it during configuration. If the node is catching up, the synchronization check continues while the daemon processes blocks. |
+| Exceptions | A failed prerequisite or startup error interrupts deployment. An unreachable endpoint, missing synchronization evidence, or an exhausted wait leaves the result unverified. |
+| Postconditions | On success, the QIE validator node is deployed and synchronized with the network. |
 
-### 3.4.2 UC-02: Configure and Verify a Node
+**Evidence of completion.** Consider an operator who can read a block height immediately after startup. The local node might be hundreds of blocks behind its peers. A positive height establishes that the endpoint answered. The operator checks the synchronization indicator from the same endpoint before recording a successful outcome. Whether the account holds voting power is a separate consensus matter.
 
-The endpoint selected for FR-02 appears in Figure 3.3. Table 3.2 identifies the possible stopping points for preparation, startup, and verification.
+### 3.4.2 UC-02: Real-Time Data Ingestion Pipeline
+
+Figure 3.3 identifies the two sources of live QIE mainnet observations.
 
 ```mermaid
 flowchart LR
-    A["Validator operator"]
-    B["QIE endpoint"]
-    subgraph VG["ValiGuard AI"]
-        U(["UC-02 Configure and Verify a Node"])
-        P(["Check endpoint readiness"])
-        R(["Read setup report"])
-        U -->|involves| P
-        U -->|supports| R
+    Q["QIE mainnet"]
+    subgraph SYS["ValiGuard AI"]
+        direction TB
+        U2(["UC-02 Real-Time Data Ingestion Pipeline"])
     end
-    A -->|Selects deployment options| U
-    B -->|Reports height and sync| U
+    Q -->|Pending transactions| U2
+    Q -->|Confirmed transactions| U2
 ```
 
-*Figure 3.3: UC-02: Configure and Verify a Node*
+*Figure 3.3: UC-02: Real-Time Data Ingestion Pipeline*
 
-A self-hosted node and a public gateway can report different heights. The verification step must address the node that the operator intended to test. A remote success cannot establish the readiness of a newly installed local instance.
+A pending observation can precede block inclusion, while another transaction may first become visible in a block. These paths converge in the ingestion pipeline. The observer can associate both sightings with the same transaction without assuming that a pending entry will eventually execute.
 
-*Table 3.2: UC-02: Configure and Verify a Node*
+Table 3.2 defines continuous ingestion across both interfaces and identifies the effect of a source interruption.
+
+*Table 3.2: UC-02: Real-Time Data Ingestion Pipeline*
 
 | Field | Specification |
 | --- | --- |
 | Use Case ID | UC-02 |
 | Related Requirement | FR-02 |
-| Use Case Name | Configure and Verify a Node |
-| Actors | Validator operator and QIE endpoint |
-| Description | The operator configures the selected deployment and requests the degree of verification appropriate to the target. |
-| Preconditions | A target has been resolved. The operator has the relevant node settings, initialized files, or remote URLs. |
-| Main Flow | Apply the moniker, chain ID, home, peers, seeds, ports, and genesis as applicable. Start the selected service if requested. Check local synchronization over loopback and record the result. |
-| Alternative Flows | Docker preparation generates container files. WSL uses an initialized installation. Remote verification queries the supplied endpoint. The operator may omit startup or the bounded wait. |
-| Exceptions | Missing genesis data or an unsuccessful start prevents a readiness claim. If the attempts expire, the report leaves synchronization unverified. |
-| Postconditions | The report distinguishes local deployment, startup, and synchronization. Validator membership remains a separate chain property. |
+| Use Case Name | Real-Time Data Ingestion Pipeline |
+| Actors | QIE mainnet through its mempool and standard RPC interfaces. |
+| Description | The backend continuously ingests live mainnet transactions and distinguishes pending observations from confirmed transactions. |
+| Preconditions | The backend is running with access to QIE mainnet endpoints. Both the mempool and standard RPC methods are available for the full observation interval. |
+| Main Flow | 1. The backend establishes both connections. 2. It reads pending transactions from the mempool while following new blocks through RPC. 3. It matches later confirmation evidence to earlier observations. 4. It supplies each observed transaction to the scoring pipeline and continues monitoring. |
+| Alternative Flows | A transaction first encountered in a confirmed block enters directly with its available execution evidence. A supported mempool query may return an empty set during a quiet interval. |
+| Exceptions | An unsupported method or a disconnected provider creates a gap in source coverage. A missing receipt leaves the execution outcome uncertain until stronger evidence arrives. |
+| Postconditions | The pipeline supplies observed pending and confirmed transactions for processing and continues to monitor both sources. |
 
-### 3.4.3 UC-03: Report Service and Feed Health
+**Observation interval.** A useful comparison follows two parent hashes through the same block interval. The first appears in the pending feed and later in a successful block. The second appears only in that block. The resulting inventory contains two distinct parents. The arrival order explains the different observation histories. It provides no basis for assigning the second transaction a fabricated pending time.
 
-Figure 3.4 presents the public health boundary for FR-03. Table 3.3 explains what a visitor can conclude from a partial response.
+### 3.4.3 UC-03: AI-Powered Anomaly Scoring Engine
+
+Figure 3.4 relates transactions supplied by QIE to the risk estimates available to the analyst.
 
 ```mermaid
 flowchart LR
-    A["Visitor"]
-    B["QIE provider"]
-    subgraph VG["ValiGuard AI"]
-        U(["UC-03 Report Service and Feed Health"])
-        P(["Read source availability"])
-        R(["Interpret node readiness"])
-        U -->|involves| P
-        U -->|supports| R
+    Q["QIE mainnet"]
+    A["Security analyst"]
+    subgraph SYS["ValiGuard AI"]
+        direction TB
+        U3(["UC-03 AI-Powered Anomaly Scoring Engine"])
     end
-    A -->|Requests public status| U
-    B -->|Returns available telemetry| U
+    Q -->|Transactions via ingestion| U3
+    U3 -->|Risk scores via dashboard| A
 ```
 
-*Figure 3.4: UC-03: Report Service and Feed Health*
+*Figure 3.4: UC-03: AI-Powered Anomaly Scoring Engine*
 
-A visitor needs to establish which parts of the observation path are operating before signing in. The public report distinguishes a running web service from a synchronized node and from a model that is ready to score movements.
+The model compares transaction characteristics with earlier observations. The analyst receives the resulting score through the dashboard. A score expresses the priority of the observation for investigation, while the historical evidence provides the context needed to interpret it.
 
-*Table 3.3: UC-03: Report Service and Feed Health*
+Table 3.3 defines the expected result for every transaction and the treatment of incomplete assessments.
+
+*Table 3.3: UC-03: AI-Powered Anomaly Scoring Engine*
 
 | Field | Specification |
 | --- | --- |
 | Use Case ID | UC-03 |
 | Related Requirement | FR-03 |
-| Use Case Name | Report Service and Feed Health |
-| Actors | Visitor and QIE provider |
-| Description | The visitor checks the service, node, and individual feeds without exposing protected movement history. |
-| Preconditions | The Flask process is reachable. The worker may be disabled, and the provider may support only some methods. |
-| Main Flow | Read `/health` and `/api/v1/qie/node/status`. Obtain the available node telemetry. Add `model_loaded` and the worker health summary. Display height and synchronization independently. |
-| Alternative Flows | An EVM response may provide a height when Tendermint status is unavailable. A supported empty mempool is a successful observation. |
-| Exceptions | If the provider supplies no synchronization evidence, the status remains unknown. An unreachable HTTP service prevents a fresh status report. |
-| Postconditions | The visitor can identify available and missing signals without a protected session. |
+| Use Case Name | AI-Powered Anomaly Scoring Engine |
+| Actors | QIE mainnet as the source of ingested transactions and the security analyst as the recipient of scores. |
+| Description | The machine learning engine dynamically computes a quantitative score from 0 to 100 for each ingested transaction based on statistical deviation from established historical baselines. |
+| Preconditions | An observation has entered the pipeline. The scoring engine can access the model and the relevant historical observations. |
+| Main Flow | 1. The engine receives a transaction. 2. It selects comparable historical observations. 3. It computes features that describe the statistical deviation. 4. It applies the model and bounds the result to the range from 0 to 100. 5. It makes the score available for alerting and display. |
+| Alternative Flows | When one transaction contains several transfers, the implementation evaluates each movement against the history of its own asset. A later receipt may provide additional evidence for reassessment. |
+| Exceptions | An unavailable model leaves the assessment outstanding. A provisional estimate produced with insufficient history cannot establish that the transaction was compared with an established baseline. |
+| Postconditions | Each successfully assessed transaction has a bounded numerical result supported by historical evidence. Any missing assessment remains identifiable for evaluation. |
 
-### 3.4.4 UC-04: Collect Network Observations
+**Interpreting a deviation.** Suppose two assets have the same observed transfer amount of 500 units. Earlier transfers of the first asset cluster near 50 units, whereas earlier transfers of the second cluster near 500. Pooling the histories would obscure the first deviation. The example illustrates why the model needs the asset identity and the sample behind its comparison. It does not prescribe a particular score for either transaction.
 
-Figure 3.5 connects FR-04 to the sources of pending and included transactions. Table 3.4 specifies the fallback when a source cannot answer.
+### 3.4.4 UC-04: Real-Time Alerting Mechanism
+
+Figure 3.5 shows the security analyst receiving a notification when a score breaches a predefined threshold.
 
 ```mermaid
 flowchart LR
-    A["QIE provider"]
-    B["Validator operator"]
-    subgraph VG["ValiGuard AI"]
-        U(["UC-04 Collect Network Observations"])
-        P(["Collect execution evidence"])
-        R(["Check observation coverage"])
-        U -->|involves| P
-        U -->|supports| R
+    A["Security analyst"]
+    subgraph SYS["ValiGuard AI"]
+        direction TB
+        U4(["UC-04 Real-Time Alerting Mechanism"])
     end
-    A -->|Supplies chain activity| U
-    B -->|Selects enabled feeds| U
+    U4 -->|Immediate severity notification| A
 ```
 
-*Figure 3.5: UC-04: Collect Network Observations*
+*Figure 3.5: UC-04: Real-Time Alerting Mechanism*
 
-The monitoring service must continue to collect pending activity when a block or registry request is slow. The operator uses separate health information for each source to determine whether an apparent lull could have resulted from an outage.
+The scoring service supplies the decision value internally. The analyst receives an alert automatically, without polling the history page. Each alert carries one label from the three severity tiers in the proposal.
 
-*Table 3.4: UC-04: Collect Network Observations*
+Table 3.4 separates a qualifying breach from a score that remains below the notification threshold.
+
+*Table 3.4: UC-04: Real-Time Alerting Mechanism*
 
 | Field | Specification |
 | --- | --- |
 | Use Case ID | UC-04 |
 | Related Requirement | FR-04 |
-| Use Case Name | Collect Network Observations |
-| Actors | QIE provider and validator operator |
-| Description | The service acquires pending observations and included transactions with the evidence available for each source. |
-| Preconditions | Live ingestion is enabled. At least one endpoint is configured. A saved height may be available for each chain reader. |
-| Main Flow | Sample `unconfirmed_txs` and pending EVM objects independently. Fetch numbered blocks, results, receipts, and available registry evidence. Pass observations to decoding and save progress for completed blocks. |
-| Alternative Flows | If the pending block contains no eligible records, inspect the pending portion of `txpool_content`. The public gateway may also supply an explorer snapshot. |
-| Exceptions | A failed provider call updates source health and schedules a retry. Incomplete blocks must remain eligible for replay. |
-| Postconditions | The worker has either supplied observations with a known source or recorded why a source could not contribute. |
+| Use Case Name | Real-Time Alerting Mechanism |
+| Actors | Security analyst. |
+| Description | The system monitors transaction risk scores, issues an immediate notification when a predefined security threshold is breached, and labels the alert Critical, High, or Medium. |
+| Preconditions | A valid risk score is available, the security thresholds are defined, and the receiving analyst is connected for the delivery test. |
+| Main Flow | 1. The system observes the new score. 2. It compares the value with the predefined thresholds. 3. It selects the applicable severity tier. 4. It immediately issues the labeled notification to the analyst. |
+| Alternative Flows | If the score is below all alert thresholds, monitoring continues without an alert. If more than one lower bound is met, the highest applicable tier determines the label. |
+| Exceptions | An unavailable score prevents a threshold decision. A delivery failure leaves receipt unverified even when a qualifying event is present in storage. |
+| Postconditions | The analyst receives a notification identifying the qualifying transaction and its severity. A nonqualifying result produces no alert. |
 
-### 3.4.5 UC-05: Decode Asset Movements
+**Timing evidence.** A test records when the system first recognizes the qualifying score, when it emits the notification, and when the receiving client observes it. The difference between the first and last times captures the delay experienced after the decision. Finding the alert in the database establishes persistence, while a matching client event establishes delivery. A detector benchmark alone cannot demonstrate either outcome.
 
-The token contract in Figure 3.6 contributes unit information to FR-05. Table 3.5 defines the outcome when the contract cannot supply it.
+### 3.4.5 UC-05: Unified Dashboard Visualization
+
+Figure 3.6 connects the analyst’s dashboard session to the live transaction feed and bridge traffic charts.
 
 ```mermaid
 flowchart LR
-    A["QIE provider"]
-    B["Token contract"]
-    subgraph VG["ValiGuard AI"]
-        U(["UC-05 Decode Asset Movements"])
-        P(["Resolve asset precision"])
-        R(["Identify individual transfers"])
-        U -->|involves| P
-        U -->|supports| R
+    A["Security analyst"]
+    subgraph SYS["ValiGuard AI"]
+        direction TB
+        U5(["UC-05 Unified Dashboard Visualization"])
     end
-    A -->|Supplies transaction data| U
-    B -->|Provides token metadata| U
+    A -->|Opens dashboard| U5
+    U5 -->|Live feed and traffic charts| A
 ```
 
-*Figure 3.6: UC-05: Decode Asset Movements*
+*Figure 3.6: UC-05: Unified Dashboard Visualization*
 
-A single EVM call can move native QIE and several tokens. The analyst needs an independent record of each amount. The receipt identifies the event and its contract even if the symbol or decimals cannot yet be retrieved.
+The transaction list shows the risk of individual entries. The graphical view summarizes traffic across the bridge. Their units differ because a single transaction can produce several movements, and an observed movement may still be pending.
 
-*Table 3.5: UC-05: Decode Asset Movements*
+Table 3.5 specifies how both views respond to new transactions during a live session.
+
+*Table 3.5: UC-05: Unified Dashboard Visualization*
 
 | Field | Specification |
 | --- | --- |
 | Use Case ID | UC-05 |
 | Related Requirement | FR-05 |
-| Use Case Name | Decode Asset Movements |
-| Actors | QIE provider and token contract |
-| Description | The monitor translates heterogeneous network evidence into individually identifiable movements. |
-| Preconditions | The service has received a transaction, message, or execution receipt with enough material to establish a parent identity. |
-| Main Flow | Derive the parent hash. Decode supported Cosmos and IBC messages or inspect EVM value and successful receipt logs. Associate each movement with its parties, asset, amount, and available route. |
-| Alternative Flows | An opaque Tendermint entry receives a deterministic hash. An event without an index can use its transfer ordinal. |
-| Exceptions | Discard removed, malformed, or mismatched logs. Preserve an unknown quantity when decimal precision is unavailable. |
-| Postconditions | Each accepted movement has a distinct key and retains only the facts that can be established from the observation. |
+| Use Case Name | Unified Dashboard Visualization |
+| Actors | Security analyst. |
+| Description | The dashboard continuously displays transactions, applies color-coded risk indicators to each entry, and updates graphical charts of overall bridge traffic in real time. |
+| Preconditions | The analyst can access the dashboard. A live transaction source, risk results, and bridge traffic data are available. |
+| Main Flow | 1. The analyst opens the dashboard. 2. The dashboard displays the transaction feed. 3. It applies the corresponding risk color to each scored entry. 4. It draws charts of bridge traffic. 5. It refreshes the feed and charts as new information arrives. |
+| Alternative Flows | A change to an existing transaction updates its risk indicator. A confirmation can change settled bridge volume without creating a second parent transaction. |
+| Exceptions | An interrupted stream leaves the visible information potentially stale. A missing risk result prevents the dashboard from assigning a valid risk color to that entry. |
+| Postconditions | The analyst sees current transactions with their risk indicators and charts reflecting the available bridge traffic. |
 
-### 3.4.6 UC-06: Reconcile and Persist Movements
+**Reading the display.** A newly confirmed bridge payment may arrive while the list already contains its pending observation. The analyst should see the execution state change on the same entry. If the transaction also contains a token transfer, the list can show an additional movement. The chart of distinct transactions still counts one parent. A comparison is meaningful only when the chart unit and time interval are known.
 
-For FR-06, Figure 3.7 identifies the external evidence that can change a movement. Table 3.6 sets out the rules for preserving identity during that change.
+### 3.4.6 UC-06: Historical Analysis and Auditing
+
+Figure 3.7 shows an analyst querying stored alerts and receiving an explanation for each matching transaction.
 
 ```mermaid
 flowchart LR
-    A["QIE provider"]
-    B["Security analyst"]
-    subgraph VG["ValiGuard AI"]
-        U(["UC-06 Reconcile and Persist Movements"])
-        P(["Merge material changes"])
-        R(["Follow a movement"])
-        U -->|involves| P
-        U -->|supports| R
+    A["Security analyst"]
+    subgraph SYS["ValiGuard AI"]
+        direction TB
+        U6(["UC-06 Historical Analysis and Auditing"])
     end
-    A -->|Updates execution evidence| U
-    B -->|Needs stable identifiers| U
+    A -->|Queries past alerts| U6
+    U6 -->|Flagged events and reasons| A
 ```
 
-*Figure 3.7: UC-06: Reconcile and Persist Movements*
+*Figure 3.7: UC-06: Historical Analysis and Auditing*
 
-An explorer may identify a token transfer before the node supplies the native payment that shares its hash. The system must make room for the native payment without breaking the analyst’s existing link to the token report.
+The database retains flagged events beyond the live session. The analyst can return to an earlier alert and inspect the contextual reason recorded when the transaction was flagged. A newer assessment may have a different reason.
 
-*Table 3.6: UC-06: Reconcile and Persist Movements*
+Table 3.6 identifies the information needed to reconstruct a historical decision.
+
+*Table 3.6: UC-06: Historical Analysis and Auditing*
 
 | Field | Specification |
 | --- | --- |
 | Use Case ID | UC-06 |
 | Related Requirement | FR-06 |
-| Use Case Name | Reconcile and Persist Movements |
-| Actors | QIE provider and security analyst |
-| Description | The service reconciles evidence about the same movement and preserves its dependent records. |
-| Preconditions | The database is writable. An earlier observation may already have a detection, dependent alerts, or an entry in the asset history. |
-| Main Flow | Match the normalized movement. Check for new status or richer metadata. Preserve the existing ID, stage the movement and related evidence, and commit before publication. |
-| Alternative Flows | Ignore an exact duplicate or a stale pending record. If the bare hash must move to the native payment, assign the token an event suffix and align its history key after commit. |
-| Exceptions | A failed write rolls back the session. The worker must withhold the corresponding event and retry from recoverable evidence. |
-| Postconditions | The durable identity links the movement to its original reports. A successful rekey leaves the native and token movements distinct. |
-
-### 3.4.7 UC-07: Extract Asset-Specific Features
-
-Figure 3.8 places the historical comparison for FR-07 within the monitoring service. Table 3.7 defines which observations can enter the comparison.
-
-```mermaid
-flowchart LR
-    A["Security analyst"]
-    B["QIE provider"]
-    subgraph VG["ValiGuard AI"]
-        U(["UC-07 Extract Asset-Specific Features"])
-        P(["Select eligible history"])
-        R(["Inspect reference evidence"])
-        U -->|involves| P
-        U -->|supports| R
-    end
-    A -->|Needs an asset comparison| U
-    B -->|Supplies parties and time| U
-```
-
-*Figure 3.8: UC-07: Extract Asset-Specific Features*
-
-Two tokens can share a symbol while using different contracts and denominations. The comparison must select the correct history before computing an amount ratio. Otherwise, an apparently extreme change may simply reflect a change in the asset being measured.
-
-*Table 3.7: UC-07: Extract Asset-Specific Features*
-
-| Field | Specification |
-| --- | --- |
-| Use Case ID | UC-07 |
-| Related Requirement | FR-07 |
-| Use Case Name | Extract Asset-Specific Features |
-| Actors | Security analyst and QIE provider |
-| Description | The system derives a comparable input vector and an interpretable amount reference for the movement under review. |
-| Preconditions | A movement has a timestamp and an available asset identity or native fallback. History may be empty. |
-| Main Flow | Select the asset extractor. Exclude the same movement and later observations. Calculate normalized value and sender deviation. Encode the UTC hour and weekday as two sine and cosine pairs. |
-| Alternative Flows | With one to nine prior positive amounts, use their median for the explanation. With at least ten, use the configured percentile. An empty history records a zero sample count. |
-| Exceptions | A missing amount cannot support a positive-volume ratio. A missing sender prevents a sender-specific inference from the frequency feature. |
-| Postconditions | The model receives six features. The explanation identifies the available reference and sample size independently of the numerical input. |
-
-### 3.4.8 UC-08: Score Movements and Recover Missing Results
-
-Figure 3.9 relates FR-08 to the availability of a score. Table 3.8 distinguishes recovery of a new movement from preservation of an existing assessment.
-
-```mermaid
-flowchart LR
-    A["Security analyst"]
-    B["QIE provider"]
-    subgraph VG["ValiGuard AI"]
-        U(["UC-08 Score Movements and Recover Missing Results"])
-        P(["Retry unavailable assessments"])
-        R(["Read assessment status"])
-        U -->|involves| P
-        U -->|supports| R
-    end
-    A -->|Requests a risk assessment| U
-    B -->|Supplies movement context| U
-```
-
-*Figure 3.9: UC-08: Score Movements and Recover Missing Results*
-
-A reviewer must be able to distinguish low risk from a failed inference. Retaining a movement during a detector outage allows the service to reassess it later while keeping its execution status available for investigation.
-
-*Table 3.8: UC-08: Score Movements and Recover Missing Results*
-
-| Field | Specification |
-| --- | --- |
-| Use Case ID | UC-08 |
-| Related Requirement | FR-08 |
-| Use Case Name | Score Movements and Recover Missing Results |
-| Actors | Security analyst and QIE provider |
-| Description | The service obtains an advisory risk score or preserves a recoverable record of missing inference. |
-| Preconditions | A normalized movement exists. A detector has been selected, although its model artifact may be unavailable. |
-| Main Flow | Evaluate the feature vector. Convert the detector result to base risk. Apply the traffic adjustment and contextual rules. Bound the score, generate the reason, and return the evidence. |
-| Alternative Flows | If the detector recovers, select eligible unscored movements and process them against the available historical context. |
-| Exceptions | When inference fails, preserve a prior valid assessment. Leave a new movement unscored and do not fabricate a Low detection. |
-| Postconditions | A successful assessment supplies a score and model context. Any remaining unscored movement is distinguishable in history. |
-
-### 3.4.9 UC-09: Manage Automatic Alerts
-
-The operator in Figure 3.10 reviews a decision made under FR-09. Table 3.9 defines when the system may change the linked automatic report.
-
-```mermaid
-flowchart LR
-    A["Validator operator"]
-    B["Security analyst"]
-    subgraph VG["ValiGuard AI"]
-        U(["UC-09 Manage Automatic Alerts"])
-        P(["Match the automatic report"])
-        R(["Inspect alert state"])
-        U -->|involves| P
-        U -->|supports| R
-    end
-    A -->|Reviews automatic findings| U
-    B -->|Checks the original trigger| U
-```
-
-*Figure 3.10: UC-09: Manage Automatic Alerts*
-
-The same movement can receive a new score after settlement. The operator needs to see whether the initial automatic report remains open, has changed tier, or was already reviewed. A new score must never silently reopen an earlier decision.
-
-*Table 3.9: UC-09: Manage Automatic Alerts*
-
-| Field | Specification |
-| --- | --- |
-| Use Case ID | UC-09 |
-| Related Requirement | FR-09 |
-| Use Case Name | Manage Automatic Alerts |
-| Actors | Validator operator and security analyst |
-| Description | The service maintains the automatic report associated with a detection throughout successive assessments. |
-| Preconditions | A valid assessment exists. The detection may already identify an automatic report or retain evidence from an older record. |
-| Main Flow | Find the linked report. If this is the first qualifying assessment, open an alert at 40 or above. Update an existing open report when the new assessment still qualifies. |
-| Alternative Flows | A drop below 40 closes an open automatic report while retaining its last alerting tier. A resolved report stays closed. A first Low result creates only a detection. |
-| Exceptions | If several older reports match the stored trigger, preserve them without choosing one arbitrarily or opening a duplicate. |
-| Postconditions | At most one identifiable automatic report changes. Independent reports retain their own messages and review states. |
-
-### 3.4.10 UC-10: Classify Risk Severity
-
-Figure 3.11 shows the common priority decision required by FR-10. Table 3.10 defines the handling of scored and unscored records.
-
-```mermaid
-flowchart LR
-    A["Security analyst"]
-    B["Validator operator"]
-    subgraph VG["ValiGuard AI"]
-        U(["UC-10 Classify Risk Severity"])
-        P(["Apply tier boundaries"])
-        R(["Read the flag"])
-        U -->|involves| P
-        U -->|supports| R
-    end
-    A -->|Needs comparable risk tiers| U
-    B -->|Interprets priority| U
-```
-
-*Figure 3.11: UC-10: Classify Risk Severity*
-
-A reviewer who opens the same record through the API and the console should obtain the same priority. A common rule also prevents a value exactly on a threshold from acquiring different meanings in the worker and the submission routes.
-
-*Table 3.10: UC-10: Classify Risk Severity*
-
-| Field | Specification |
-| --- | --- |
-| Use Case ID | UC-10 |
-| Related Requirement | FR-10 |
-| Use Case Name | Classify Risk Severity |
-| Actors | Security analyst and validator operator |
-| Description | The system converts a valid numerical assessment into a canonical severity and an actionable flag. |
-| Preconditions | The current assessment contains a valid score in the supported interval. Missing assessments are handled separately. |
-| Main Flow | Compare the score with 80, then 60, then 40. Select Critical, High, Medium, or Low. Retain a detection for every scored tier. |
-| Alternative Flows | The display may describe a Low movement as Normal. The stored and serialized tier remains Low. |
-| Exceptions | If inference has no result, bypass the numeric classifier and display the unscored state. |
-| Postconditions | The tier and flag agree across the model, movement, and client representation for this assessment. |
-
-### 3.4.11 UC-11: Preserve Assessment Evidence
-
-The audit question in FR-11 concerns which evidence survives a rescore. Figure 3.12 identifies the two perspectives, and Table 3.11 specifies the retained record.
-
-```mermaid
-flowchart LR
-    A["Security auditor"]
-    B["Validator operator"]
-    subgraph VG["ValiGuard AI"]
-        U(["UC-11 Preserve Assessment Evidence"])
-        P(["Retain the first trigger"])
-        R(["Retrieve saved features"])
-        U -->|involves| P
-        U -->|supports| R
-    end
-    A -->|Examines an earlier decision| U
-    B -->|Compares the latest reason| U
-```
-
-*Figure 3.12: UC-11: Preserve Assessment Evidence*
-
-The current model can produce a different reason after an amount becomes known. An auditor needs the initial explanation to reconstruct why an alert was opened, even when the latest result no longer warrants escalation.
-
-*Table 3.11: UC-11: Preserve Assessment Evidence*
-
-| Field | Specification |
-| --- | --- |
-| Use Case ID | UC-11 |
-| Related Requirement | FR-11 |
-| Use Case Name | Preserve Assessment Evidence |
-| Actors | Security auditor and validator operator |
-| Description | The service maintains both current assessment evidence and the historical cause of an automatic report. |
-| Preconditions | The movement has a stable ID and a successful score. Existing detection metadata is available when the movement is rescored. |
-| Main Flow | Read the previously recorded features. Save the current score, confidence, reason, version, and features. Record the first qualifying score, severity, reason, and linked alert ID when applicable. |
-| Alternative Flows | A later assessment updates the current fields and rescore information. Status changes append observed evidence without inventing intermediate states. |
-| Exceptions | If legacy evidence cannot identify the original report, the system preserves uncertainty. A failed rescore must leave valid evidence intact. |
-| Postconditions | A subsequent exact query can distinguish the first trigger from the latest explanation without invoking the model again. |
-
-### 3.4.12 UC-12: Review the Movement Feed
-
-Figure 3.13 connects the reviewer’s selection to the detail lookup in FR-12. Table 3.12 describes the effect of a new event during a pause.
-
-```mermaid
-flowchart LR
-    A["Signed-in reviewer"]
-    B["QIE provider"]
-    subgraph VG["ValiGuard AI"]
-        U(["UC-12 Review the Movement Feed"])
-        P(["Open movement details"])
-        R(["Resume current activity"])
-        U -->|involves| P
-        U -->|supports| R
-    end
-    A -->|Browses recent activity| U
-    B -->|Supplies later outcomes| U
-```
-
-*Figure 3.13: UC-12: Review the Movement Feed*
-
-A rapidly updating list can shift while a reviewer is selecting a row. Pausing the visible snapshot lets the reviewer inspect a specific payout while the underlying live collection continues to receive new and updated records.
-
-*Table 3.12: UC-12: Review the Movement Feed*
-
-| Field | Specification |
-| --- | --- |
-| Use Case ID | UC-12 |
-| Related Requirement | FR-12 |
-| Use Case Name | Review the Movement Feed |
-| Actors | Signed-in reviewer and QIE provider |
-| Description | The reviewer locates a movement, inspects its recorded assessment, and returns to current activity. |
-| Preconditions | The reviewer holds a valid session. Protected history is available even if socket delivery is interrupted. |
-| Main Flow | Request 15 recent rows. Merge committed changes by movement ID. Pause the visible list, select a row, and request its exact saved evidence. Resume on the refreshed first page. |
-| Alternative Flows | The reviewer may search older pages or open the reports associated with the selected movement. API refreshes can replace lost live updates. |
-| Exceptions | A failed detail request produces an unavailable state. A missing detection must not trigger a new inference merely to populate the drawer. |
-| Postconditions | The reviewer sees the selected record and can return to a current list without duplicating a settlement update. |
-
-### 3.4.13 UC-13: Monitor Validator Operations
-
-Figure 3.14 identifies the sources available for FR-13. Table 3.13 specifies how to present a missing uptime measurement or an estimated voting share.
-
-```mermaid
-flowchart LR
-    A["Validator operator"]
-    B["Consensus provider"]
-    subgraph VG["ValiGuard AI"]
-        U(["UC-13 Monitor Validator Operations"])
-        P(["Read validator statistics"])
-        R(["Compare operating signals"])
-        U -->|involves| P
-        U -->|supports| R
-    end
-    A -->|Checks operating conditions| U
-    B -->|Returns validator power| U
-```
-
-*Figure 3.14: UC-13: Monitor Validator Operations*
-
-An operator who sees a synchronized endpoint still needs evidence that a validator participates in consensus. Recorded stake can provide an estimate of relative weight when chain power is unavailable, but the source of the estimate matters for analysis.
-
-*Table 3.13: UC-13: Monitor Validator Operations*
-
-| Field | Specification |
-| --- | --- |
-| Use Case ID | UC-13 |
-| Related Requirement | FR-13 |
-| Use Case Name | Monitor Validator Operations |
-| Actors | Validator operator and consensus provider |
-| Description | The operator compares service health, transport, and validator telemetry in the console. |
-| Preconditions | Public status is reachable. The validator directory and protected statistics require an authenticated session. |
-| Main Flow | Read node height, synchronization, pending sources, receipt health, and model status. Identify the active transport. Load validator records and use available chain power. |
-| Alternative Flows | When chain power is unavailable, use the supported stake-share calculation and return the source flag in the API. Keep the internal source label out of the console. |
-| Exceptions | When uptime is unavailable, preserve an unknown value. Missing consensus evidence prevents a claim of active membership based solely on node synchronization. |
-| Postconditions | The operator can distinguish the status of the local monitoring path from the available validator statistics. |
-
-### 3.4.14 UC-14: Analyze Traffic and Risk
-
-Figure 3.15 shows how FR-14 combines operational and analytical information. Table 3.14 identifies the units and populations that the analyst can compare.
-
-```mermaid
-flowchart LR
-    A["Signed-in analyst"]
-    B["QIE provider"]
-    subgraph VG["ValiGuard AI"]
-        U(["UC-14 Analyze Traffic and Risk"])
-        P(["Group parent transactions"])
-        R(["Inspect route and timing data"])
-        U -->|involves| P
-        U -->|supports| R
-    end
-    A -->|Requests analytics| U
-    B -->|Supplies registry context| U
-```
-
-*Figure 3.15: UC-14: Analyze Traffic and Risk*
-
-A reviewer may observe more movements than transactions during the same period. The distinction helps explain why a spike in token transfers need not produce a comparable increase in settled native bridge volume.
-
-*Table 3.14: UC-14: Analyze Traffic and Risk*
-
-| Field | Specification |
-| --- | --- |
-| Use Case ID | UC-14 |
-| Related Requirement | FR-14 |
-| Use Case Name | Analyze Traffic and Risk |
-| Actors | Signed-in analyst and QIE provider |
-| Description | The analyst compares daily activity, bridge attribution, risk distribution, validator routes, and live timing. |
-| Preconditions | The caller has a valid session. The stored interval may contain days without traffic or movements without scores. |
-| Main Flow | Request the daily statistics and supporting analytics. Group movement rows by date and parent. Sum eligible QIE values, summarize detections, and display route and timing information. |
-| Alternative Flows | The analyst can copy a valid registered EVM contract address, inspect stored evaluation metrics, or examine the count of open anomalies. |
-| Exceptions | An unavailable analytics request cannot establish zero activity. Missing or invalid timing samples do not establish a latency measurement. |
-| Postconditions | The display identifies its units, time windows, denominators, and the availability of valid live samples. |
-
-### 3.4.15 UC-15: Investigate Alert History
-
-The search in Figure 3.16 addresses FR-15. Table 3.15 distinguishes discovery by partial hash from retrieval by exact identifier.
-
-```mermaid
-flowchart LR
-    A["Signed-in reviewer"]
-    B["Validator operator"]
-    subgraph VG["ValiGuard AI"]
-        U(["UC-15 Investigate Alert History"])
-        P(["Validate report filters"])
-        R(["Compare trigger and model"])
-        U -->|involves| P
-        U -->|supports| R
-    end
-    A -->|Searches reports| U
-    B -->|Examines review status| U
-```
-
-*Figure 3.16: UC-15: Investigate Alert History*
-
-Searching by a partial hash can locate several payouts, whereas searching by movement ID isolates the reports for one payout. A reviewer can then determine which report reflects a model finding and which records an independent observation.
-
-*Table 3.15: UC-15: Investigate Alert History*
-
-| Field | Specification |
-| --- | --- |
-| Use Case ID | UC-15 |
-| Related Requirement | FR-15 |
-| Use Case Name | Investigate Alert History |
-| Actors | Signed-in reviewer and validator operator |
-| Description | The reviewer reconstructs the cause, origin, and current status of a report. |
-| Preconditions | The user holds a valid bearer token and has selected a search interval, filters, or an exact identifier. |
-| Main Flow | Validate IDs, dates, and pagination. Filter alert creation times and other criteria. Sort by creation time and ID in descending order. Return the page and total with the current model context. |
-| Alternative Flows | The reviewer may use a partial hash, inspect one alert, or display all reports on one movement. A valid query may return zero matches. |
-| Exceptions | Invalid filters return HTTP 400. A failed history request must remain distinguishable from an empty result. |
-| Postconditions | The reviewer sees the matching reports, their console reason headings (with exact `alert_origin` values in the API), and any difference between the trigger and the current assessment. The search changes no review state. |
-
-### 3.4.16 UC-16: Authenticate a Wallet Session
-
-Figure 3.17 identifies the holder and signer involved in FR-16. Table 3.16 describes how the challenge becomes a session and when verification ends without one.
-
-```mermaid
-flowchart LR
-    A["Wallet holder"]
-    B["Wallet signer"]
-    subgraph VG["ValiGuard AI"]
-        U(["UC-16 Authenticate a Wallet Session"])
-        P(["Verify the challenge"])
-        R(["Read session permissions"])
-        U -->|involves| P
-        U -->|supports| R
-    end
-    A -->|Requests access| U
-    B -->|Signs the issued message| U
-```
-
-*Figure 3.17: UC-16: Authenticate a Wallet Session*
-
-The holder proves control of an address by signing the exact challenge supplied by the service. The application then determines whether that identity may resolve alerts. This division permits two authenticated wallets to have different review privileges.
-
-*Table 3.16: UC-16: Authenticate a Wallet Session*
-
-| Field | Specification |
-| --- | --- |
-| Use Case ID | UC-16 |
-| Related Requirement | FR-16 |
-| Use Case Name | Authenticate a Wallet Session |
-| Actors | Wallet holder and wallet signer |
-| Description | The holder establishes a time-limited session for protected history and live events. |
-| Preconditions | The authentication service is reachable, and a compatible wallet or explicitly enabled demonstration signer is available. |
-| Main Flow | Request a nonce for the address. Sign the issued message. Submit the address, nonce, and signature. Consume the challenge, verify the recovered signer, and issue the token. Read the profile and join the dashboard room. |
-| Alternative Flows | The user may decline the signing request. With wallet context, concurrent authorization failures share one renewal attempt, and each failed request can retry once. |
-| Exceptions | Malformed input returns HTTP 400. An expired or consumed challenge or a mismatched signature returns HTTP 401. The holder must request a fresh challenge. |
-| Postconditions | A valid session identifies the wallet, expiration, and operator status. No protected session is created on rejection. |
-
-### 3.4.17 UC-17: Record a Manual Alert
-
-An authenticated reporter initiates FR-17 independently of the detector, as shown in Figure 3.18. Table 3.17 specifies how to handle an unseen hash.
-
-```mermaid
-flowchart LR
-    A["Authenticated reporter"]
-    B["Security analyst"]
-    subgraph VG["ValiGuard AI"]
-        U(["UC-17 Record a Manual Alert"])
-        P(["Attach a movement"])
-        R(["Review the submitted reason"])
-        U -->|involves| P
-        U -->|supports| R
-    end
-    A -->|Submits a concern| U
-    B -->|Inspects the report| U
-```
-
-*Figure 3.18: UC-17: Record a Manual Alert*
-
-A human reviewer may identify a concern that the detector has not identified. The report must preserve the reviewer’s words and priority even if the monitor later discovers the movement or changes its automated assessment.
-
-*Table 3.17: UC-17: Record a Manual Alert*
-
-| Field | Specification |
-| --- | --- |
-| Use Case ID | UC-17 |
-| Related Requirement | FR-17 |
-| Use Case Name | Record a Manual Alert |
-| Actors | Authenticated reporter and security analyst |
-| Description | The reporter creates a separately reviewable record for a supplied transaction hash. |
-| Preconditions | A valid token, a transaction hash, an actionable severity, and a reason are available. |
-| Main Flow | Submit the report to `POST /api/v1/bridge/alert`. Validate the severity. Locate the associated movement, create the alert with its own identifier, commit, and announce it. |
-| Alternative Flows | For an unknown hash, create a provisional parent for referential integrity. Later chain evidence establishes the actual observed lifecycle. |
-| Exceptions | Low or unrecognized severity is rejected. If the database write fails, the report cannot be announced as committed. |
-| Postconditions | The manual record retains its own message and resolution state independently of automated scoring. |
-
-### 3.4.18 UC-18: Resolve Selected Alerts
-
-Figure 3.19 shows the authority required by FR-18. Table 3.18 defines which reports a single or bulk operation can close.
-
-```mermaid
-flowchart LR
-    A["Authorized operator"]
-    B["Signed-in reviewer"]
-    subgraph VG["ValiGuard AI"]
-        U(["UC-18 Resolve Selected Alerts"])
-        P(["Check operator permission"])
-        R(["Refresh review status"])
-        U -->|involves| P
-        U -->|supports| R
-    end
-    A -->|Selects open reports| U
-    U -->|Announces closure| B
-```
-
-*Figure 3.19: UC-18: Resolve Selected Alerts*
-
-An analyst may close one concern while another concern about the same movement remains unresolved. The operator selects alert IDs explicitly. This choice preserves the independent decisions recorded for reports that happen to share a parent.
-
-*Table 3.18: UC-18: Resolve Selected Alerts*
-
-| Field | Specification |
-| --- | --- |
-| Use Case ID | UC-18 |
-| Related Requirement | FR-18 |
-| Use Case Name | Resolve Selected Alerts |
-| Actors | Authorized operator and signed-in reviewer |
-| Description | The operator records completion of one investigation or a selected group of investigations. |
-| Preconditions | The server recognizes a valid session with operator permission. The operator has identified the relevant alert IDs. |
-| Main Flow | Validate the operator and selection. Locate the target or matching open records. Record resolution times, commit the change, and publish the affected IDs. Refresh the open count. |
-| Alternative Flows | A bulk request omits already closed or absent records from its resolved count. A valid selection with no open matches can change zero records. |
-| Exceptions | Invalid authentication returns 401. An authenticated nonoperator receives 403. A missing individual alert returns 404. A malformed bulk selection returns 400. |
-| Postconditions | Only the selected matching reports change. Their movement scores and execution states remain intact. |
-
-### 3.4.19 UC-19: Assess Submitted Transactions
-
-Figure 3.20 identifies the submitted evidence for FR-19. Table 3.19 explains why the two submission routes can return different status codes for the same model outage.
-
-```mermaid
-flowchart LR
-    A["Authenticated API client"]
-    B["Security analyst"]
-    subgraph VG["ValiGuard AI"]
-        U(["UC-19 Assess Submitted Transactions"])
-        P(["Check hash uniqueness"])
-        R(["Read an advisory decision"])
-        U -->|involves| P
-        U -->|supports| R
-    end
-    A -->|Submits transaction evidence| U
-    B -->|Retrieves the result| U
-```
-
-*Figure 3.20: UC-19: Assess Submitted Transactions*
-
-A client may need a stored score or a binary review decision. The distinction becomes important during model downtime, when preserving the observation is useful but a positive validation result would be unsupported.
-
-*Table 3.19: UC-19: Assess Submitted Transactions*
-
-| Field | Specification |
-| --- | --- |
-| Use Case ID | UC-19 |
-| Related Requirement | FR-19 |
-| Use Case Name | Assess Submitted Transactions |
-| Actors | Authenticated API client and security analyst |
-| Description | The client submits a transaction to the common persistence path and receives the result appropriate to the requested resource. |
-| Preconditions | A valid session and transaction hash are available. Cross-chain validation also requires source and destination chains and a positive amount. |
-| Main Flow | Validate the submission, check for an existing hash, and score the new observation. Commit its evidence. For validation, return true below 40 and false at or above 40 when a result exists. |
-| Alternative Flows | The scoring route can return HTTP 200 with `model_available=false` and a null score. Validation returns HTTP 503 with `MODEL_UNAVAILABLE` after preserving the observation. |
-| Exceptions | A duplicate hash returns HTTP 409. A malformed request is rejected before the service can make a supported decision. |
-| Postconditions | The client can retrieve an accepted movement by ID. A validation result expresses the review policy and provides no consensus authorization. |
-
-### 3.4.20 UC-20: Distribute Committed Events
-
-Figure 3.21 distinguishes the subscriber and external receiver in FR-20. Table 3.20 defines the consequences of a failed commit or delivery.
-
-```mermaid
-flowchart LR
-    A["Dashboard subscriber"]
-    B["Webhook receiver"]
-    subgraph VG["ValiGuard AI"]
-        U(["UC-20 Distribute Committed Events"])
-        P(["Check subscriber eligibility"])
-        R(["Receive committed changes"])
-        U -->|involves| P
-        U -->|supports| R
-    end
-    A -->|Opens a live session| U
-    U -->|Sends alert notifications| B
-```
-
-*Figure 3.21: UC-20: Distribute Committed Events*
-
-Live delivery is useful only if a reviewer can retrieve the same change from history. The service therefore places the commit before the notification and allows a missed live message to be recovered through a subsequent query.
-
-*Table 3.20: UC-20: Distribute Committed Events*
-
-| Field | Specification |
-| --- | --- |
-| Use Case ID | UC-20 |
-| Related Requirement | FR-20 |
-| Use Case Name | Distribute Committed Events |
-| Actors | Dashboard subscriber and webhook receiver |
-| Description | The service sends eligible clients the changes committed by the worker and protected API routes. |
-| Preconditions | The subscriber has presented a valid token to Socket.IO. A webhook URL is optional. A committed change or periodic status sample is available. |
-| Main Flow | Validate room membership. Identify the applicable transaction, anomaly, alert, resolution, or status event. Remove expired sessions and emit the event. Dispatch configured alert notifications asynchronously. |
-| Alternative Flows | A disconnected console can reload authoritative history. Status broadcasts carry telemetry and do not require a movement write. |
-| Exceptions | A failed database transaction suppresses its notification. An expired socket loses access. A webhook timeout does not undo the committed report. |
-| Postconditions | Eligible listeners can reconcile the event by its durable ID. The database remains the source of record if an external receiver fails. |
-
-### 3.4.21 UC-21: Retrieve Account and Validator Details
-
-The caller in Figure 3.22 chooses between account and validator information under FR-21. Table 3.21 specifies the two access policies.
-
-```mermaid
-flowchart LR
-    A["Account viewer"]
-    B["QIE provider"]
-    subgraph VG["ValiGuard AI"]
-        U(["UC-21 Retrieve Account and Validator Details"])
-        P(["Select the lookup policy"])
-        R(["Inspect available details"])
-        U -->|involves| P
-        U -->|supports| R
-    end
-    A -->|Requests an address lookup| U
-    B -->|Returns account or validator data| U
-```
-
-*Figure 3.22: UC-21: Retrieve Account and Validator Details*
-
-An account balance answers a different question from validator membership. A successful lookup that reports zero is also different from a failed lookup whose numeric fallback happens to be zero. The caller must consider the provider outcome.
-
-*Table 3.21: UC-21: Retrieve Account and Validator Details*
-
-| Field | Specification |
-| --- | --- |
-| Use Case ID | UC-21 |
-| Related Requirement | FR-21 |
-| Use Case Name | Retrieve Account and Validator Details |
-| Actors | Account viewer and QIE provider |
-| Description | The caller obtains the available balance or detailed validator information for an address. |
-| Preconditions | An address is available. The detailed validator route additionally requires an authenticated session. |
-| Main Flow | Choose the account or validator resource. Apply its access rule and query the QIE manager. Return the account denomination and success indicator or the validator details and presence indicator. |
-| Alternative Flows | A successful account query may return a genuine zero. A validator lookup may report `found=false` with no details. |
-| Exceptions | A missing validator address produces an input error. A provider failure must remain distinguishable from a measured balance. |
-| Postconditions | The caller has the available evidence for the specified address. The lookup alters neither funds nor membership. |
-
-### 3.4.22 UC-22: Relay a Signed Transaction
-
-Figure 3.23 identifies which participant supplies the signed bytes for FR-22. Table 3.22 separates an invalid request from provider rejection.
-
-```mermaid
-flowchart LR
-    A["Authenticated client"]
-    B["QIE EVM node"]
-    subgraph VG["ValiGuard AI"]
-        U(["UC-22 Relay a Signed Transaction"])
-        P(["Check the envelope"])
-        R(["Inspect the provider result"])
-        U -->|involves| P
-        U -->|supports| R
-    end
-    A -->|Supplies signed bytes| U
-    B -->|Returns submission status| U
-```
-
-*Figure 3.23: UC-22: Relay a Signed Transaction*
-
-Transaction relay is a separate client-initiated operation. An alert cannot authorize a broadcast. The caller must distinguish transport success, acceptance by a provider, and later execution evidence for a transaction.
-
-*Table 3.22: UC-22: Relay a Signed Transaction*
-
-| Field | Specification |
-| --- | --- |
-| Use Case ID | UC-22 |
-| Related Requirement | FR-22 |
-| Use Case Name | Relay a Signed Transaction |
-| Actors | Authenticated client and QIE EVM node |
-| Description | The service forwards an already signed EVM payload and exposes the response from the configured provider. |
-| Preconditions | The client has an authenticated session and a signed payload prepared outside the monitoring service. |
-| Main Flow | Receive `raw_tx` through the protected broadcast resource. Check its hexadecimal prefix, minimum length, and characters. Forward the signed bytes through the node manager and return the provider result. |
-| Alternative Flows | The provider may decline a syntactically acceptable submission. The client examines the enclosed result and any returned hash. |
-| Exceptions | A missing session prevents relay. An invalid nonempty raw envelope is rejected before a provider call. A provider error cannot establish inclusion. |
-| Postconditions | The caller receives submission evidence only. Execution and monitoring remain separate processes. |
-
-### 3.4.23 UC-23: Launch an Isolated Monitoring Session
-
-The deployment operator in Figure 3.24 selects the data environment for FR-23. Table 3.23 specifies the consequences of incompatible startup options.
-
-```mermaid
-flowchart LR
-    A["Deployment operator"]
-    B["Application host"]
-    subgraph VG["ValiGuard AI"]
-        U(["UC-23 Launch an Isolated Monitoring Session"])
-        P(["Check database separation"])
-        R(["Verify service readiness"])
-        U -->|involves| P
-        U -->|supports| R
-    end
-    A -->|Chooses the runtime mode| U
-    B -->|Runs selected services| U
-```
-
-*Figure 3.24: UC-23: Launch an Isolated Monitoring Session*
-
-The operator may need a repeatable demonstration on the same workstation used for live monitoring. The launcher must keep demonstration writes and progress markers separate so that a later live run can resume from its own state.
-
-*Table 3.23: UC-23: Launch an Isolated Monitoring Session*
-
-| Field | Specification |
-| --- | --- |
-| Use Case ID | UC-23 |
-| Related Requirement | FR-23 |
-| Use Case Name | Launch an Isolated Monitoring Session |
-| Actors | Deployment operator and application host |
-| Description | The operator starts the monitoring application with a data source and service configuration appropriate to the intended session. |
-| Preconditions | Python and frontend dependencies are installed. The selected database is writable, and the required service ports are available. |
-| Main Flow | Choose live or demonstration mode. Validate the database selection and options. Run migrations, start Flask, wait for its health response, and start the console. |
-| Alternative Flows | Demonstration mode disables live ingestion and checkpoints. The optional simulator requires demonstration mode. The operator may suppress automatic browser launch. |
-| Exceptions | Identical live and demonstration database URLs prevent demonstration startup. In live mode the launcher ignores a simulator request and continues with live ingestion. Failed migration or readiness checks prevent normal startup. |
-| Postconditions | The selected environment serves the intended data, and a demonstration cannot advance the configured live checkpoint. |
+| Use Case Name | Historical Analysis and Auditing |
+| Actors | Security analyst acting as an auditor. |
+| Description | The system retains flagged events in a database, permits queries of past alerts, and displays the explicit reason behind each flagged transaction. |
+| Preconditions | For the main flow, at least one flagged event has been stored with its transaction and explanation. The analyst has access to the alert history. |
+| Main Flow | 1. The analyst specifies search criteria. 2. The system searches the stored alerts. 3. The analyst selects a matching event. 4. The system displays the transaction and the contextual evidence that explains why it was flagged. |
+| Alternative Flows | Several alerts may match a time interval. The analyst can narrow the query to a particular event. A successful query with no matches returns an empty result. |
+| Exceptions | An unavailable database prevents retrieval. If the original reason is missing, the evidence is insufficient to complete the audit of that event. |
+| Postconditions | The analyst can identify each retrieved flag and explain the original decision using the stored context. |
+
+**Audit example.** An alert describes a tenfold increase in volume. If the recorded comparison is 500 units against a reference of 50 units, the reviewer can check the ratio, the asset, and the time of the observation. A later baseline of 100 units would yield a different ratio. Recomputing the reason with that later sample would change the historical explanation.
 
 <!-- PAGE BREAK -->
 
@@ -1322,7 +624,7 @@ The design translates each requirement into a flow of data, a set of decisions, 
 
 # Chapter 4: Design
 
-The design centers on a stable movement record. Network providers can revise their evidence, a model can return a different assessment, and an operator can close a report. Each change has its own rules. The architecture and data model establish those rules before the behavioral diagrams show how individual components enforce them.
+The design follows a transaction from the QIE network to its stored explanation. The deployment utility establishes the node environment. The monitoring service then acquires evidence, computes risk, and publishes qualifying alerts. The dashboard and history queries use the same stored movement identifiers. The architecture and data model explain how those identifiers survive changes in the underlying evidence.
 
 ## 4.1 Architecture Diagram
 
@@ -1330,20 +632,20 @@ Figure 4.1 organizes the system into six layers. The external sources supply evi
 
 ```mermaid
 flowchart TB
-    subgraph Ext["External sources"]
+    subgraph Ext["QIE data sources"]
         Net["Tendermint, EVM, explorer and Cosmos REST"]
     end
     subgraph Ops["Ingestion and orchestration"]
-        Setup["Setup CLI"] -->|sync checks| Node["Node manager"]
+        Setup["Python deployment scripts"] -->|configure and synchronize| Node["Node manager"]
         Node -->|observations| Worker["Pending readers and chain loop"]
     end
     subgraph Core["Application and API"]
         Score["Shared scoring service"]
-        Events["Socket manager"]
-        API["Flask and wallet authentication"]
-        API -->|submitted movements| Score
+        Events["Event callbacks"]
+        API["Flask query resources"]
+        Score -->|threshold decision| Policy["Alert severity policy"]
     end
-    subgraph ML["AI intelligence"]
+    subgraph ML["Machine learning"]
         Model["Anomaly model"] --> Detect["Isolation Forest"]
         Model --> Features["Asset history and watchlist"]
     end
@@ -1351,7 +653,7 @@ flowchart TB
         Store[("SQLAlchemy with PostgreSQL or SQLite")]
     end
     subgraph View["Presentation"]
-        Web["Next.js console and movement details"]
+        Web["Live feed, bridge charts and alert history"]
     end
     Net -->|chain evidence| Node
     Worker -->|movements| Score
@@ -1359,14 +661,15 @@ flowchart TB
     Score -->|atomic write| Store
     Store -->|history| API
     API -->|query results| Web
-    Score -->|after commit| Events
+    Policy -->|qualifying alert| Store
+    Worker -->|commit callback| Events
     Events -->|updates| Web
-    Score -.->|committed alert callback| Hook["Optional webhook"]
+    Events -.->|alert callback| Hook["Optional webhook"]
 ```
 
 *Figure 4.1: Layered architecture of ValiGuard AI*
 
-The CLI and monitoring worker share the node manager but operate independently. The worker and submission resources converge on `score_and_persist_transaction`. That function can stage a movement, a detection, and an alert inside one caller-owned database session. After commit, the application can notify authenticated subscribers and a configured webhook. A new browser session reconstructs the same investigation from the database.
+The deployment scripts and monitoring worker share the node manager but operate independently. The worker invokes `score_and_persist_transaction` to stage a movement, a detection, and any qualifying alert in one database session. After commit, the application can notify authenticated subscribers and a configured webhook. A new browser session reconstructs the investigation from the database.
 
 **Failure boundaries.** A provider failure affects the evidence available to the worker. A detector failure affects the interpretation of an observation. A database failure affects whether the application can claim a durable change. A delivery failure affects the freshness of the console. Keeping these outcomes distinct permits a recovery procedure appropriate to the failed step.
 
@@ -1503,7 +806,7 @@ Table 4.3 identifies the columns supporting the current assessment. The feature 
 | `features_used` | JSON | Nullable | The document can store six feature values, availability flags, `volume_comparison`, traffic and watchlist evidence, trigger metadata, `automatic_alert_id`, and the rescore count. The document may also contain `token_log_index` and observed `status_history`. |
 | `model_version` | String(50) | Required | The version identifies the detector used for this assessment. |
 | `detected_at` | DateTime | Required, indexed, default current UTC time | The timestamp marks the first recorded detection. |
-| `severity` | SeverityLevel | Required, indexed, default `LOW` | The current score determines this tier. The tiers are LOW, MEDIUM, HIGH, and CRITICAL. |
+| `severity` | SeverityLevel | Required, indexed, default `LOW` | The stored risk levels are `LOW`, `MEDIUM`, `HIGH`, and `CRITICAL`. A Low assessment is below the threshold for triggering an alert. |
 | `reason` | String(500) | Nullable | This text explains the current assessment. |
 | `created_at` | DateTime | Required, default current UTC time | This field records when the row was inserted. |
 | `updated_at` | DateTime | Nullable, default current UTC time on insertion and update | This field records the last ORM update. |
@@ -1517,7 +820,7 @@ Table 4.4 defines an individual review record. A resolved alert remains availabl
 | `id` | Integer | Required, PK, indexed | This key identifies a report. |
 | `transaction_id` | Integer | Required, FK to `transactions.id`, indexed | The key identifies the movement associated with the report. |
 | `alert_type` | AlertType | Required, indexed | This field identifies the report category. The types are ANOMALY, TIMEOUT, and ERROR. |
-| `severity` | SeverityLevel | Required, indexed, default `MEDIUM` | New anomaly reports use an actionable tier. The schema also accommodates Low. The tiers are LOW, MEDIUM, HIGH, and CRITICAL. |
+| `severity` | SeverityLevel | Required, indexed, default `MEDIUM` | FR-04 uses only `CRITICAL`, `HIGH`, and `MEDIUM` for triggered alerts. The shared database type also permits `LOW` for compatibility with older records. |
 | `message` | String(500) | Required | The text contains a submitted reason or a generated message. The detection preserves the first model trigger across rescoring. |
 | `is_resolved` | Boolean | Required, indexed, default `False` | The flag records closure by an operator or a fall below 40 for an open automatic report. |
 | `created_at` | DateTime | Required, indexed, default current UTC time | History filters use the time the alert opened. |
@@ -1577,66 +880,64 @@ Revision `c3d4e5f6a7b8` introduced the asset columns and allowed unknown uptime.
 
 ## 4.3 Data Flow Diagrams
 
-The context diagram identifies the information exchanged across the product boundary. The Level 1 diagram decomposes those exchanges into processes and stores. Both views distinguish observed chain evidence from user requests that change the local review record.
+The context diagram identifies the information exchanged across the product boundary. The Level 1 diagram follows the same exchanges through the six processes defined in Table 2.3. The data stores identify logical groups of information that the relational schema supports.
 
 ### 4.3.1 Level 0 Context Diagram
 
-Figure 4.3 treats ValiGuard AI as a single process. Its external interfaces carry setup options, signatures, chain evidence, analytical requests, signed submissions, review actions, and alert notifications.
+Figure 4.3 represents ValiGuard AI as a single process. It identifies the settings, network observations, and analytical queries that enter the system and the results that leave it.
 
 ```mermaid
 flowchart LR
-    Operator["Validator operator or auditor"]
-    System(["0. ValiGuard AI"])
-    Node["QIE node and network data providers"]
-    Wallet["Browser wallet"]
-    Operator -->|options, queries, reports and signed payloads| System
-    System -->|source health, movement history and alert reasons| Operator
-    System -->|optional alert notification| Receiver["Webhook receiver"]
-    System -->|RPC requests or signed submissions| Node
-    Node -->|pending movements, blocks, outcomes, status| System
-    System -->|challenge message| Wallet
-    Wallet -->|signed challenge| System
+    O["Validator operator"] -->|Host and network settings| V(["0. ValiGuard AI"])
+    V -->|Deployment and sync status| O
+    V -->|Peer and RPC requests| Q["QIE mainnet"]
+    Q -->|Chain data and pending and confirmed transactions| V
+    A["Security analyst"] -->|Dashboard and history queries| V
+    V -->|Live risk feed and bridge charts| A
+    V -->|Immediate alert and severity| A
+    V -->|Past alerts and explanations| A
 ```
 
-*Figure 4.3: Level 0 data flow diagram*
+*Figure 4.3: Level 0 data flow diagram of ValiGuard AI*
 
-The operator and auditor receive status, recorded evidence, and review results. A wallet returns a signed message for session establishment. The QIE provider supplies execution evidence and can accept a distinct, explicitly requested submission. The webhook consumes an alert notification without becoming a source of execution status.
+The operator receives the deployment result from the same system that subsequently observes the mainnet. Requests to QIE obtain synchronization evidence and live data. The analyst can receive a notification independently of a history request. A history request reads evidence that the system retained from an earlier decision.
 
 ### 4.3.2 Level 1 Data Flow Diagram
 
-Figure 4.4 separates authentication, node operations, acquisition, assessment, review, and distribution. A read of stored evidence can finish without invoking the detector or contacting the wallet again.
+Figure 4.4 assigns one process to each functional requirement. The numbers identify the six proposal items. The diagram separates the records used for statistical comparison from the records used to explain a flag.
 
 ```mermaid
 flowchart TB
-    U["Operator or client"] -->|address| P1(["1.0 Establish session"])
-    P1 -->|challenge| W["Wallet"]
-    W -->|signature| P1
-    P1 -->|claims| P5(["5.0 Serve queries and decisions"])
-    U -->|settings| P2(["2.0 Prepare and check node"])
-    P2 -->|probe| Q["QIE providers"]
-    Q -->|status| P2
-    P2 -->|readiness| R["Operator or client"]
-    Q -->|chain observations| P3(["3.0 Normalize observations"])
-    P3 <-->|heights| D1[("D1 Checkpoints")]
-    P3 -->|registries| D3[("D3 Application data")]
-    P3 -->|movements| P4(["4.0 Reconcile and assess"])
-    D2[("D2 Detector")] -->|model| P4
-    P4 <-->|asset samples| D4[("D4 Histories")]
-    P4 <-->|records and scores| D3
-    U -->|queries and actions| P5
-    P5 -->|submitted movements| P4
-    P5 <-->|submissions and results| Q
-    P5 <-->|records and decisions| D3
-    P5 -->|results| R
-    P4 -->|accepted updates| P6(["6.0 Distribute events"])
-    P5 -->|review changes| P6
-    P6 -->|events| R
-    P6 -->|alerts| H["Webhook receiver"]
+    O["Validator operator"] -->|Host and network settings| P1(["1. Deploy and synchronize node"])
+    P1 -->|Deployment and sync status| O
+    P1 -->|Peer requests| Q["QIE mainnet"]
+    Q -->|Chain data| P1
+    P1 -->|Node endpoint| P2(["2. Ingest mainnet transactions"])
+    P2 -->|RPC requests| Q
+    Q -->|Mempool and confirmed transactions| P2
+    P2 -->|Observed movements| D1[("D1. Transactions")]
+    P2 -->|Current observation| P3(["3. Score historical deviation"])
+    D1 -->|Earlier observations| P3
+    P3 -->|Score and context| D2[("D2. Assessments")]
+    P3 -->|Risk score| P4(["4. Classify and notify"])
+    P4 -->|Flag and trigger| D3[("D3. Alert history")]
+    P4 -->|Immediate alert and severity| A["Security analyst"]
+    D1 -->|Transactions and bridge activity| P5(["5. Visualize activity"])
+    D2 -->|Risk levels| P5
+    A -->|Dashboard query| P5
+    P5 -->|Live risk feed and bridge charts| A
+    A -->|History query| P6(["6. Retrieve and explain flags"])
+    D3 -->|Matching events| P6
+    D2 -->|Decision evidence| P6
+    D1 -->|Transaction context| P6
+    P6 -->|Past alerts and explanations| A
 ```
 
-*Figure 4.4: Level 1 decomposition of monitoring and review*
+*Figure 4.4: Level 1 data flows for the six proposal functions*
 
-The operator or client appears twice to separate requests from returned evidence. Both symbols represent the same external role. The checkpoint store records progress independently of the application tables. The detector artifact is read during model initialization, while the per-asset histories change as movements arrive. Only committed movement or review changes enter the corresponding event path. The operator can compare those events with a later read of the application database.
+The ingestion process supplies a current observation and maintains a record of earlier activity. The engine compares the observation with the appropriate history. A qualifying score produces an alert whose original context remains available after subsequent assessments. The dashboard reads both transaction and assessment data. Historical retrieval joins those records with the relevant alert.
+
+The stores in Figure 4.4 describe logical data flows. In the physical implementation, the application can commit related rows together. For example, trigger evidence associated with a detection helps explain the alert to which it refers. The apparent separation of D2 and D3 does not require an intermediate commit or a second database.
 
 The chain loop matches Tendermint `block_results`, Ethermint events, and `eth_getTransactionReceipt` responses. It can use `tx_search` to reconcile pending EVM hashes and `eth_getTransactionByHash` to recover the corresponding transaction. These lookups precede the serialized identity check. A slow response therefore need not hold the worker’s write lock throughout a network request.
 
@@ -1720,213 +1021,73 @@ The worker’s `run` method starts enabled readers. The `poll_once` method sampl
 
 ## 4.5 Activity Diagrams
 
-The activities model decisions inside the system boundary. Each diagram follows one invocation or one work item. A finish node ends that operation even if the application continues to process other observations. Each AD identifier has the same suffix as its requirement and use case.
+The activity diagrams describe the decisions that determine whether each proposal function reaches its intended result. The diagrams show the full deployment path, continuous monitoring, and the responses to incomplete evidence. The accompanying algorithms and operating parameters describe the reference implementation.
 
-### 4.5.1 AD-01: Prepare the Node Host
+### 4.5.1 AD-01: Automated Node Orchestration Module
 
-Figure 4.6 traces the initial target decision. The resource checks apply only to the native installation branch.
+Figure 4.6 shows how the Python scripts carry a full installation through to verified node synchronization. The native Linux path illustrates the deployment steps on a supported host.
 
 ```mermaid
-flowchart TD
-    S([Start]) --> N1
-    N1["Read CLI options"]
-    N2["Resolve target"]
-    N3{"Preview only?"}
-    N4["Return selected target"]
-    N5{"Native target?"}
-    N6["Check cores, RAM, and disk"]
-    N7{"Capacity sufficient?"}
-    N8["Install and verify qied"]
-    N9["Report preparation result"]
-    N10["Stop with resource failure"]
-    N11["Pass target to runtime checks"]
-    N1 --> N2 --> N3
-    N3 -->|Yes| N4
-    N3 -->|No| N5
-    N5 -->|Yes| N6
-    N5 -->|No| N11
-    N6 --> N7
-    N7 -->|Yes| N8
-    N7 -->|No| N10
-    N8 --> N9
-    N4 --> T([Finish])
-    N9 --> T([Finish])
-    N10 --> T([Finish])
-    N11 --> T([Finish])
+flowchart TB
+    A([Invoke Python scripts]) --> B[Resolve host and QIE settings]
+    B --> C{Host checks pass?}
+    C -->|No| X([Deployment incomplete])
+    C -->|Yes| D[Install or locate qied]
+    D --> E[Initialize node home, genesis and peers]
+    E --> F{Configuration and startup succeed?}
+    F -->|No| X
+    F -->|Yes| G[Begin synchronization with QIE peers]
+    G --> H[Read local height and sync indicator]
+    H --> I{Synchronization verified?}
+    I -->|Yes| Y([Node deployed and synchronized])
+    I -->|No| J{Checks remaining?}
+    J -->|Yes| K[Wait for the next check]
+    K --> H
+    J -->|No| Z([Synchronization unverified])
 ```
 
-*Figure 4.6: AD-01: Prepare the Node Host*
+*Figure 4.6: AD-01: Automated Node Orchestration Module*
+
+The installation script checks the host before downloading or configuring the daemon. The daemon synchronizes its local state with network peers. The script observes progress through the local endpoint. An exhausted verification period indicates that the script could not establish readiness within the available time. The daemon may still be processing blocks.
+
+**Host preparation.** The native installer checks for at least two processor cores, 4 GiB of memory, and 100 GiB of free disk space. Passing these checks permits the installer to proceed. A running node can still experience storage or network delays during synchronization. The test records the host values and the synchronization outcome separately.
 
 An explicit target takes precedence. Automatic selection chooses local installation on Linux. On other hosts, a configured external endpoint takes priority. Otherwise, the resolver tries Docker, then WSL on Windows, and finally remote verification. A dry run identifies this choice before native resource checks or installation. The operator can therefore inspect an automatic selection without treating the preview as evidence that the binary works.
 
-### 4.5.2 AD-02: Configure and Verify a Node
-
-The operator can stop after preparation, after startup, or after a synchronization check. Figure 4.7 identifies the evidence available at each stopping point.
-
-```mermaid
-flowchart TD
-    S([Start]) --> N1
-    N1["Read selected target"]
-    N2{"Remote endpoint?"}
-    N3["Probe configured URL"]
-    N4["Prepare configuration for target"]
-    N5{"Preparation successful?"}
-    N6["Report setup failure"]
-    N7{"Start requested?"}
-    N8["Report preparation only"]
-    N9["Start service"]
-    N10{"Start succeeded?"}
-    N11{"Wait enabled?"}
-    N12["Report startup only"]
-    N13["Check loopback with retry limit"]
-    N14["Return observed sync result"]
-    N1 --> N2
-    N2 -->|Yes| N3
-    N2 -->|No| N4
-    N3 --> N14
-    N4 --> N5
-    N5 -->|No| N6
-    N5 -->|Yes| N7
-    N7 -->|No| N8
-    N7 -->|Yes| N9
-    N9 --> N10
-    N10 -->|No| N6
-    N10 -->|Yes| N11
-    N11 -->|No| N12
-    N11 -->|Yes| N13
-    N13 --> N14
-    N6 --> T([Finish])
-    N8 --> T([Finish])
-    N12 --> T([Finish])
-    N14 --> T([Finish])
-```
-
-*Figure 4.7: AD-02: Configure and Verify a Node*
-
 Native preparation writes the node configuration and initializes genesis. Docker preparation generates the Dockerfile and Compose configuration. WSL startup checks for the initialized binary and node home. Local verification targets loopback even if the monitoring gateway points elsewhere. The default setup wait permits 12 attempts at five-second intervals. A remote check without waiting still performs a single probe.
 
-### 4.5.3 AD-03: Report Service and Feed Health
+**Endpoint selection.** A monitoring service may use an already synchronized provider while the new installation is still catching up. For a full deployment test, the local RPC address, reported network, observed height, and synchronization flag belong to the same node. If the monitoring gateway answers in place of the local process, a successful response cannot establish that deployment has completed.
 
-A public status request queries several sources on different schedules. Figure 4.8 shows which missing responses leave synchronization unknown.
+### 4.5.2 AD-02: Real-Time Data Ingestion Pipeline
 
-```mermaid
-flowchart TD
-    S([Start]) --> N1
-    N1["Receive public request"]
-    N2{"Cached telemetry current?"}
-    N3["Read cached observation"]
-    N4["Probe enabled interfaces"]
-    N5{"Height available?"}
-    N6["Record missing height"]
-    N7["Retain reported height"]
-    N8{"Explicit sync evidence?"}
-    N9["Record sync state"]
-    N10["Mark sync unknown"]
-    N11["Attach model and feed status"]
-    N12["Return health response"]
-    N1 --> N2
-    N2 -->|Yes| N3
-    N2 -->|No| N4
-    N4 --> N5
-    N5 -->|No| N6
-    N5 -->|Yes| N7
-    N6 --> N8
-    N7 --> N8
-    N8 -->|Yes| N9
-    N8 -->|No| N10
-    N9 --> N11
-    N10 --> N11
-    N3 --> N11
-    N11 --> N12
-    N12 --> T([Finish])
-```
-
-*Figure 4.8: AD-03: Report Service and Feed Health*
-
-The service can return health information while one upstream provider is unavailable. The payload distinguishes `tendermint_mempool`, `evm_mempool`, and `evm_receipts` when the worker supplies those signals. An empty monitored mempool means the provider responded successfully. A disabled or unsupported method offers no such evidence. The cache limits repeated upstream work, so two successive browser refreshes may represent the same probe.
-
-### 4.5.4 AD-04: Collect Network Observations
-
-Figure 4.9 separates the two pending readers from the block-processing loop. A pending entry can arrive while the loop is waiting for a receipt.
+Figure 4.7 illustrates simultaneous monitoring of the QIE mempool and the standard RPC interfaces. Both paths remain active across successive observations.
 
 ```mermaid
-flowchart TD
-    S([Start]) --> N1
-    N1["Start enabled readers"]
-    N2["Run enabled streams concurrently"]
-    N3["Read unconfirmed entries"]
-    N4["Read pending EVM block"]
-    N5{"Eligible objects present?"}
-    N6["Check pending pool fallback"]
-    N7["Publish source health"]
-    N8["Read blocks and receipts"]
-    N9{"Evidence complete or deferral limit reached?"}
-    N10["Defer height"]
-    N11["Process snapshot and movements"]
-    N12["Advance completed height"]
-    N13["Submit eligible pending observations"]
-    N1 --> N2
-    N2 -->|Tendermint| N3
-    N2 -->|EVM| N4
-    N2 -->|Chain| N8
-    N3 --> N7
-    N4 --> N5
-    N5 -->|No| N6
-    N5 -->|Yes| N7
-    N6 --> N7
-    N7 --> N13
-    N8 --> N9
-    N9 -->|No| N10
-    N9 -->|Yes| N11
-    N11 --> N12
-    N10 --> T([Finish])
-    N12 --> T([Finish])
-    N13 --> T([Finish])
+flowchart TB
+    A([Connect to QIE mainnet]) --> B[Run continuous independent readers]
+    B --> C[Read the mempool]
+    B --> D[Request blocks and receipts through RPC]
+    C --> E{Pending entry available?}
+    E -->|No| C
+    E -->|Yes| F[Decode pending transaction]
+    D --> G{New block data available?}
+    G -->|No| D
+    G -->|Yes| H[Decode included transactions and outcomes]
+    F --> I[Match each parent and movement]
+    H --> I
+    I --> J{Matching observation exists?}
+    J -->|Yes| K[Reconcile stronger evidence]
+    J -->|No| L[Record first observation]
+    K --> M[Supply transaction for assessment]
+    L --> M
+    M --> N([End one observation cycle])
 ```
 
-*Figure 4.9: AD-04: Collect Network Observations*
+*Figure 4.7: AD-02: Real-Time Data Ingestion Pipeline*
+
+The two readers advance independently. A pending transaction can be assessed before the next block arrives. Receipt data can establish that an earlier observation succeeded or failed. The worker also accepts a first observation from a block when the mempool did not expose that transaction. Completion of one observation leaves the readers active.
 
 Each stream repeats independently. A proposed height can occur on an EVM pending object. A real block hash or a block number accompanied by a transaction index establishes inclusion for filtering purposes. If the primary read yields no eligible entries, the worker inspects the pending part of `txpool_content`. Overlapping explorer pages are processed from the oldest entry in the fetched snapshot to the newest.
-
-### 4.5.5 AD-05: Decode Asset Movements
-
-The branches in Figure 4.10 determine whether a parent produces a native payment, a set of token transfers, a decoded message, or an opaque observation.
-
-```mermaid
-flowchart TD
-    S([Start]) --> N1
-    N1["Derive parent identity"]
-    N2{"Message family?"}
-    N3["Decode supported bank and IBC messages"]
-    N4["Preserve opaque identity"]
-    N5["Read native value"]
-    N6{"Successful receipt?"}
-    N7["Keep available parent evidence"]
-    N8["Validate transfer logs"]
-    N9["Resolve contract and units"]
-    N10{"Precision known?"}
-    N11["Scale amount"]
-    N12["Leave quantity unknown"]
-    N13["Assign movement keys"]
-    N1 --> N2
-    N2 -->|Cosmos| N3
-    N2 -->|Opaque| N4
-    N2 -->|EVM| N5
-    N5 --> N6
-    N6 -->|No| N7
-    N6 -->|Yes| N8
-    N8 --> N9 --> N10
-    N10 -->|Yes| N11
-    N10 -->|No| N12
-    N11 --> N13
-    N12 --> N13
-    N7 --> N13
-    N4 --> N13
-    N3 --> N13
-    N13 --> T([Finish])
-```
-
-*Figure 4.10: AD-05: Decode Asset Movements*
 
 The opaque Tendermint path derives a SHA-256 identity from raw transaction bytes. A successful EVM receipt may add several ERC-20 `Transfer` events (Vogelsteller & Buterin, 2015). The decoder checks event structure, contract, parent association, removal status, and repeated log indexes. It retrieves symbols and decimals through `eth_call` when possible. A native payment keeps its own amount even if the token metadata request fails.
 
@@ -1938,78 +1099,36 @@ $$
 
 For native QIE, the scale has 18 decimal places. For a token with six decimal places, a raw quantity of 2,500,000 represents 2.5 token units. Assigning the native scale to this token would drastically understate the quantity. The implementation uses floating-point storage for analytical values, which limits the exact reproduction of very large base-unit integers. An audit that requires full integer precision must consult the original chain evidence.
 
-### 4.5.6 AD-06: Reconcile and Persist Movements
-
-Before modifying a record, the worker must decide whether the incoming evidence adds information. Figure 4.11 shows how that decision protects the existing identity.
-
-```mermaid
-flowchart TD
-    S([Start]) --> N1
-    N1["Acquire ingestion lock"]
-    N2["Find movement by key"]
-    N3{"New or richer evidence?"}
-    N4["Ignore duplicate or stale state"]
-    N5{"Bare key needed for native value?"}
-    N6["Rekey existing token in session"]
-    N7["Stage movement and assessment"]
-    N8{"Commit successful?"}
-    N9["Roll back and suppress events"]
-    N10["Align renamed history entry"]
-    N11["Publish committed update"]
-    N12["Release lock"]
-    N1 --> N2 --> N3
-    N3 -->|No| N4
-    N3 -->|Yes| N5
-    N5 -->|Yes| N6
-    N5 -->|No| N7
-    N6 --> N7 --> N8
-    N8 -->|No| N9
-    N8 -->|Yes| N10
-    N10 --> N11 --> N12
-    N9 --> N12
-    N4 --> N12
-    N12 --> T([Finish])
-```
-
-*Figure 4.11: AD-06: Reconcile and Persist Movements*
-
 An EVM movement uses a lowercased parent hash. Additional token movements receive `#logN` for a decimal log index or `#ttN` for an ordinal when the index is absent. Additional messages can receive `#msgN`. A token that originally occupied the bare hash can move to a suffix when a later source establishes native value. The stable primary key preserves dependent rows. The worker aligns the in-memory key only after the database accepts the change.
 
-### 4.5.7 AD-07: Extract Asset-Specific Features
+**Continuity of observation.** An empty result from a supported pending method describes a completed read. A timeout, unsupported method, or response containing only included transactions has different evidentiary value. An evaluator compares the provider status with the arrival times of pending and confirmed observations. Counting requests alone would conceal a reader that repeatedly returns unusable data.
 
-Figure 4.12 distinguishes the numerical input used for inference from the historical amount shown to the reviewer. These values can differ substantially during startup.
+**Reconciliation example.** Two providers can return a native amount and two token logs for the same parent in different orders. The monitor first identifies the parent and then determines which transfer each record represents. A second log with the same amount and recipient can be a distinct payment. Comparing log positions preserves both transfers while preventing a repeated observation of either log from increasing the count.
+
+### 4.5.3 AD-03: AI-Powered Anomaly Scoring Engine
+
+Figure 4.8 shows the scoring path for each ingested transaction. The engine measures deviation against earlier activity, then converts the model result to a bounded score.
 
 ```mermaid
-flowchart TD
-    S([Start]) --> N1
-    N1["Select asset extractor"]
-    N2["Exclude later and matching observations"]
-    N3["Count prior positive amounts"]
-    N4{"At least ten values?"}
-    N5["Use percentile reference"]
-    N6{"Any prior values?"}
-    N7["Use median for explanation"]
-    N8["Record empty baseline"]
-    N9["Apply startup transform"]
-    N10["Scale by percentile"]
-    N11["Compute sender and time features"]
-    N12["Store current observation once"]
-    N13["Return vector and evidence"]
-    N1 --> N2 --> N3 --> N4
-    N4 -->|Yes| N5
-    N4 -->|No| N6
-    N5 --> N10
-    N6 -->|Yes| N7
-    N6 -->|No| N8
-    N7 --> N9
-    N8 --> N9
-    N9 --> N11
-    N10 --> N11
-    N11 --> N12 --> N13
-    N13 --> T([Finish])
+flowchart TB
+    A([Receive an ingested transaction]) --> B[Identify the movement and its asset]
+    B --> C[Select historical observations]
+    C --> D[Compute statistical and temporal features]
+    D --> E{Model result available?}
+    E -->|No| F[Retain the unscored observation]
+    F --> G[Retry after recovery]
+    G --> C
+    E -->|Yes| H[Apply the score transformation]
+    H --> I[Constrain the result to 0 through 100]
+    I --> J[Retain score and historical context]
+    J --> K{More movements in this transaction?}
+    K -->|Yes| B
+    K -->|No| L([All movements assessed])
 ```
 
-*Figure 4.12: AD-07: Extract Asset-Specific Features*
+*Figure 4.8: AD-03: AI-Powered Anomaly Scoring Engine*
+
+The scoring path uses the earlier sample before incorporating the current amount into history. For a parent with several transfers, each movement receives a separate comparison. The implementation stores movement scores. It does not define a single aggregate score for a parent with several movements. An evaluation of transaction coverage must therefore account for every movement associated with each parent.
 
 The extractor partitions observations by lowercased asset address or native symbol. Its default bounded histories hold up to 1,000 entries. A short history can still support a human-readable median even though the model uses logarithmic scaling. The six ordered inputs are `value_normalized`, `frequency_deviation`, `hour_sin`, `hour_cos`, `day_sin`, and `day_cos`. The watchlist and traffic factor influence later decisions outside this six-element vector.
 
@@ -2040,46 +1159,6 @@ $$
 
 The two coordinates place times on either side of midnight near one another. A single linear hour feature would instead separate 23 and 0 by most of the numerical range. The stored coordinates preserve the time used for inference even when a later settlement observation updates the movement timestamp.
 
-### 4.5.8 AD-08: Score Movements and Recover Missing Results
-
-A missing result raises two separate questions. Figure 4.13 shows when to preserve an earlier assessment and when to schedule a retry for a newly observed movement.
-
-```mermaid
-flowchart TD
-    S([Start]) --> N1
-    N1["Read movement context"]
-    N2{"Detector ready?"}
-    N3["Evaluate feature vector"]
-    N4{"Valid result?"}
-    N5["Scale risk for traffic"]
-    N6["Apply amount and wallet rules"]
-    N7["Bound and explain score"]
-    N8{"Prior score available?"}
-    N9["Preserve valid evidence"]
-    N10["Store unscored movement"]
-    N11{"Recovery cycle ready?"}
-    N12["Retry the stored movement"]
-    N13["Leave eligible for next cycle"]
-    N1 --> N2
-    N2 -->|Yes| N3
-    N2 -->|No| N8
-    N3 --> N4
-    N4 -->|Yes| N5
-    N4 -->|No| N8
-    N5 --> N6 --> N7
-    N8 -->|Yes| N9
-    N8 -->|No| N10
-    N10 --> N11
-    N11 -->|Yes| N12
-    N11 -->|No| N13
-    N12 --> N2
-    N7 --> T([Finish])
-    N9 --> T([Finish])
-    N13 --> T([Finish])
-```
-
-*Figure 4.13: AD-08: Score Movements and Recover Missing Results*
-
 Recovery operates on persisted observations, so an interruption need not destroy the evidence of a transfer. The scheduled pass checks up to 50 unscored rows at roughly 30-second intervals when the detector is loaded. The worker method also accepts a separate limit for direct callers. A delayed inference can use a different available history, which makes the stored sample count and model version important to later interpretation.
 
 **Conversion from the forest decision.** The default detector returns a decision value $d$. For this detector, equation (4.5) specifies the base risk $b$ before traffic scaling. A registered adapter can instead provide its own bounded base risk.
@@ -2107,230 +1186,71 @@ A positive transfer of at least 100 asset units receives a minimum score of 80 i
 
 For example, a default decision of negative 0.175 yields a base score of 70. A traffic ratio of two applies a factor of 1.05. Rounding the product yields 74, which is High. If a wallet matches the watchlist, the final score becomes at least 85 and enters the Critical tier. The numerical result is a priority measure. A score of 85 does not establish an 85 percent probability of malicious intent.
 
-### 4.5.9 AD-09: Manage Automatic Alerts
+**Coverage and baseline availability.** A list of valid scores proves that those particular observations were assessed. It cannot establish that every ingested transaction was processed. The evaluator starts with an independent inventory of the ingested transactions, expands their movement identifiers, and checks the matching detections. A missing score and a provisional score based on sparse history represent different limitations. The first lacks a numerical result. The second lacks adequate historical evidence for evaluating deviation.
 
-The first decision in Figure 4.14 concerns ownership of the report. The score controls an update only after the service has established which report it can change.
+### 4.5.4 AD-04: Real-Time Alerting Mechanism
 
-```mermaid
-flowchart TD
-    S([Start]) --> N1
-    N1["Read detection linkage"]
-    N2{"Automatic report state?"}
-    N3["Keep closed decision"]
-    N4["Preserve ambiguous legacy reports"]
-    N5{"First qualifying score?"}
-    N6["Create linked report"]
-    N7["Retain detection only"]
-    N8{"Still actionable?"}
-    N9["Update open tier"]
-    N10["Close with last alerting tier"]
-    N11["Commit related records"]
-    N1 --> N2
-    N2 -->|Resolved| N3
-    N2 -->|Ambiguous| N4
-    N2 -->|None| N5
-    N2 -->|Open| N8
-    N5 -->|Yes| N6
-    N5 -->|No| N7
-    N8 -->|Yes| N9
-    N8 -->|No| N10
-    N3 --> N11
-    N4 --> N11
-    N6 --> N11
-    N7 --> N11
-    N9 --> N11
-    N10 --> N11
-    N11 --> T([Finish])
-```
-
-*Figure 4.14: AD-09: Manage Automatic Alerts*
-
-The scorer first checks the stored `automatic_alert_id`. For older records, the trigger evidence must identify one report unambiguously. A coincidentally similar manual message cannot justify replacing several possible reports. A falling score closes an identifiable open automatic report below 40. The current detection can therefore be Low while the historical report retains its last qualifying tier.
-
-### 4.5.10 AD-10: Classify Risk Severity
-
-Figure 4.15 traces the descending comparisons that map an available score to a tier. The first branch also protects the distinction between zero and an unavailable result.
+Figure 4.9 traces a new score through the three alert thresholds and the immediate notification path. The numerical boundaries are parameters of the reference implementation.
 
 ```mermaid
-flowchart TD
-    S([Start]) --> N1
-    N1["Read assessment"]
-    N2{"Score present?"}
-    N3["Show unscored state"]
-    N4{"At least 80?"}
-    N5["Critical"]
-    N6{"At least 60?"}
-    N7["High"]
-    N8{"At least 40?"}
-    N9["Medium"]
-    N10["Low"]
-    N11["Mark actionable"]
-    N12["Clear current flag"]
-    N13["Record detection"]
-    N1 --> N2
-    N2 -->|No| N3
-    N2 -->|Yes| N4
-    N4 -->|Yes| N5
-    N4 -->|No| N6
-    N6 -->|Yes| N7
-    N6 -->|No| N8
-    N8 -->|Yes| N9
-    N8 -->|No| N10
-    N5 --> N11
-    N7 --> N11
-    N9 --> N11
-    N10 --> N12
-    N11 --> N13
-    N12 --> N13
-    N3 --> T([Finish])
-    N13 --> T([Finish])
+flowchart TB
+    A([Monitor transaction scores]) --> B{Valid score available?}
+    B -->|No| C([Await assessment])
+    B -->|Yes| D{Score at least 80?}
+    D -->|Yes| E[Label Critical]
+    D -->|No| F{Score at least 60?}
+    F -->|Yes| G[Label High]
+    F -->|No| H{Score at least 40?}
+    H -->|Yes| I[Label Medium]
+    H -->|No| J([No qualifying breach])
+    E --> K[Associate alert with transaction and reason]
+    G --> K
+    I --> K
+    K --> L{Commit succeeds?}
+    L -->|No| M([No committed alert])
+    L -->|Yes| N[Immediately emit labeled notification]
+    N --> O([Continue monitoring])
 ```
 
-*Figure 4.15: AD-10: Classify Risk Severity*
+*Figure 4.9: AD-04: Real-Time Alerting Mechanism*
+
+For a new breach, the highest satisfied threshold determines the label. A score of 80 produces a Critical alert, 60 produces a High alert, and 40 produces a Medium alert. A score of 39 is below the notification threshold. The alert and its explanation are committed together so that a recipient can query the evidence as soon as the notification arrives.
 
 The descending comparisons assign a value at a boundary to the higher tier. Because the classifier serves worker and API callers, test doubles can supply fractional values immediately below a boundary even though the production wrapper emits integers. A display label such as Normal represents the Low interval. An unavailable result takes a different path and never enters the numerical scale.
 
-### 4.5.11 AD-11: Preserve Assessment Evidence
+The scorer first checks the stored `automatic_alert_id`. For older records, the trigger evidence must identify one report unambiguously. A coincidentally similar manual message cannot justify replacing several possible reports. A falling score closes an identifiable open automatic report below 40. The current detection can therefore be Low while the historical report retains its last qualifying tier.
 
-The service updates current evidence more often than it records a trigger. Figure 4.16 identifies the fields that must survive a subsequent assessment.
+Committed movement changes can generate `new_transaction`, and qualifying assessments can also produce `new_anomaly`. Alert creation or change uses `new_alert`, while closure uses `alert_resolved`. The status broadcaster supplies `node_status` independently. Webhook transmission has a five-second timeout and does not hold the database transaction open. A notification failure therefore requires delivery investigation without reversing the underlying review decision.
 
-```mermaid
-flowchart TD
-    S([Start]) --> N1
-    N1["Read current detection"]
-    N2{"Valid new assessment?"}
-    N3["Retain prior assessment"]
-    N4["Update current features and reason"]
-    N5{"First actionable score?"}
-    N6["Capture trigger fields"]
-    N7["Keep existing trigger if present"]
-    N8["Attach automatic ID when known"]
-    N9["Merge observed status changes"]
-    N10["Persist assessment evidence"]
-    N1 --> N2
-    N2 -->|No| N3
-    N2 -->|Yes| N4
-    N4 --> N5
-    N5 -->|Yes| N6
-    N5 -->|No| N7
-    N6 --> N8
-    N7 --> N8
-    N8 --> N9 --> N10
-    N3 --> T([Finish])
-    N10 --> T([Finish])
-```
+**Reassessment and delivery.** The first qualifying score identifies the original reason for opening an alert. A later qualifying score can change the current tier of an open record. In an evaluation, a duplicate copy of a previously delivered message cannot demonstrate notification of the later decision. Correlating the alert identifier, tier, and decision time distinguishes the observations. A test of a fresh breach starts with a transaction that has no earlier alert.
 
-*Figure 4.16: AD-11: Preserve Assessment Evidence*
+### 4.5.5 AD-05: Unified Dashboard Visualization
 
-The trigger captures the first qualifying reason, score, and severity. The current assessment records the latest model output, including confidence and version. The feature document can also retain a token log index, the reference sample, the traffic adjustment, a watchlist match, and a rescore count. The status history records observed changes only. These fields support comparison of two decisions without implying a complete archive of every historical feature vector.
-
-### 4.5.12 AD-12: Review the Movement Feed
-
-In Figure 4.17, an incoming update can change the underlying collection even while the reviewer is reading a frozen list.
+Figure 4.10 describes the two views that the dashboard refreshes during a live session. The transaction list shows individual risk levels, and the charts show bridge activity across the selected interval.
 
 ```mermaid
-flowchart TD
-    S([Start]) --> N1
-    N1["Load 15 recent rows"]
-    N2{"Reviewer action?"}
-    N3["Capture visible snapshot"]
-    N4["Merge event by movement ID"]
-    N5{"Paused?"}
-    N6["Count new arrivals only"]
-    N7["Refresh displayed row"]
-    N8["Fetch selected ID"]
-    N9["Show saved evidence"]
-    N10["Refresh first page"]
-    N11["Display current list"]
-    N1 --> N2
-    N2 -->|Pause| N3
-    N2 -->|Event| N4
-    N2 -->|Inspect| N8
-    N2 -->|Resume| N10
-    N4 --> N5
-    N5 -->|Yes| N6
-    N5 -->|No| N7
-    N8 --> N9
-    N10 --> N11
-    N3 --> T([Finish])
-    N6 --> T([Finish])
-    N7 --> T([Finish])
-    N9 --> T([Finish])
-    N11 --> T([Finish])
+flowchart TB
+    A([Open the dashboard]) --> B[Load recent transactions and traffic data]
+    B --> C[Render the transaction feed]
+    C --> D{Risk score available?}
+    D -->|Yes| E[Apply risk color and label to each scored entry]
+    D -->|No| F[Identify entries awaiting assessment]
+    E --> G[Draw charts of overall bridge traffic]
+    F --> G
+    G --> H{Session active?}
+    H -->|No| I([End session])
+    H -->|Yes| J[Receive updates or refresh the data]
+    J --> K[Merge entries and refresh traffic totals]
+    K --> C
 ```
 
-*Figure 4.17: AD-12: Review the Movement Feed*
+*Figure 4.10: AD-05: Unified Dashboard Visualization*
 
-The snapshot anchors the visible selection while traffic continues to arrive. An update for an existing ID can change its status without becoming a second movement. The drawer asks for `transaction_id` and `limit=1` so that the selected evidence remains independent of the current page order. The copy control returns the parent blockchain hash. The alert lookup deliberately uses the more specific movement ID.
+The browser combines a recent page of transactions with subsequent changes. A matching identifier updates an existing row. A new transaction can displace an older entry from the visible page. The charts use server aggregates across the relevant interval, so their totals do not depend on the number of rows that fit on the screen.
 
-### 4.5.13 AD-13: Monitor Validator Operations
+When the analyst pauses the display, a snapshot preserves the visible selection while traffic continues to arrive. An update for an existing ID can change its status without becoming a second movement. The drawer asks for `transaction_id` and `limit=1` so that the selected evidence remains independent of the current page order. The copy control returns the parent blockchain hash. The alert lookup deliberately uses the more specific movement ID.
 
-A successful status request can precede authentication. Figure 4.18 identifies the additional protected query needed to inspect validator participation.
-
-```mermaid
-flowchart TD
-    S([Start]) --> N1
-    N1["Read public status"]
-    N2["Identify browser transport"]
-    N3{"Valid session?"}
-    N4["Show public telemetry"]
-    N5["Load validators and power"]
-    N6{"Chain power available?"}
-    N7["Use chain values"]
-    N8["Compute supported stake shares"]
-    N9["Return power source flag"]
-    N10["Preserve unknown uptime"]
-    N11["Display validator rows"]
-    N1 --> N2 --> N3
-    N3 -->|No| N4
-    N3 -->|Yes| N5
-    N5 --> N6
-    N6 -->|Yes| N7
-    N6 -->|No| N8
-    N7 --> N9
-    N8 --> N9
-    N9 --> N10 --> N11
-    N4 --> T([Finish])
-    N11 --> T([Finish])
-```
-
-*Figure 4.18: AD-13: Monitor Validator Operations*
-
-The console can receive live events through WebSocket or Socket.IO polling and can also refresh through ordinary API reads. A functioning transport indicates that the browser can reach the service. It says little about the latest block a provider can supply. The validator view likewise distinguishes recorded stake, reported power, and measured uptime. The API exposes the power source so an analyst can identify estimates during an export or investigation.
-
-### 4.5.14 AD-14: Analyze Traffic and Risk
-
-Figure 4.19 groups the measures according to their denominators and time windows. The choice of measure determines whether the service counts parents, movements, detections, or timed events.
-
-```mermaid
-flowchart TD
-    S([Start]) --> N1
-    N1["Select analytical view"]
-    N2{"Requested measure?"}
-    N3["Group by day and parent"]
-    N4["Count movements and sum native QIE"]
-    N5["Apply settled bridge criteria"]
-    N6["Count detections by tier"]
-    N7["Exclude unscored rows from scored share"]
-    N8["Collect timed live events"]
-    N9["Keep latest 100 valid samples"]
-    N10["Read validator and route data"]
-    N11["Render unit-labeled results"]
-    N1 --> N2
-    N2 -->|Traffic| N3
-    N2 -->|Risk| N6
-    N2 -->|Timing| N8
-    N2 -->|Routes| N10
-    N3 --> N4 --> N5 --> N11
-    N6 --> N7 --> N11
-    N8 --> N9 --> N11
-    N10 --> N11
-    N11 --> T([Finish])
-```
-
-*Figure 4.19: AD-14: Analyze Traffic and Risk*
-
-A seven-day bucket counts distinct parent hashes as `tx_count` and movement rows as `total_transactions`. The `total_volume` field concerns observed native QIE. The `bridge_volume` field additionally requires confirmation and bridge attribution through a linked bridge, a configured or registered contract party, or a normalized IBC route. The risk distribution uses detection time. It can therefore change on a different day from the original observation.
+Each daily bucket in the seven-day series counts distinct parent hashes as `tx_count` and movement rows as `total_transactions`. The `total_volume` field concerns observed native QIE. The `bridge_volume` field additionally requires confirmation and bridge attribution through a linked bridge, a configured or registered contract party, or a normalized IBC route. The risk distribution uses detection time. It can therefore change on a different day from the original observation.
 
 **Analytical denominators.** Let $L$ denote the number of Low records and $S$ the number of scored records in the same population. When $S$ is positive, equation (4.7) defines the low-risk share shown for that population.
 
@@ -2340,1644 +1260,455 @@ $$
 
 If eight of ten scored records are Low and another five observations lack a score, the low-risk share is 80 percent. The five missing assessments belong in a separate count. The recent open-anomaly measure counts distinct currently flagged movements with at least one unresolved Medium, High, or Critical anomaly report created in the preceding 24 hours. Two qualifying reports on one movement contribute one to that count.
 
-### 4.5.15 AD-15: Investigate Alert History
+**Checking a live chart.** Consider a day with two confirmed bridge payments of 3 QIE and 5 QIE. A third pending payment of 7 QIE arrives twice. The distinct transaction count can increase once while the confirmed bridge amount remains 8 QIE. If execution later succeeds and bridge attribution is established, the confirmed amount becomes 15 QIE. A graph that reaches 22 QIE in this example has counted the repeated payment twice.
 
-An investigator may begin with a date range and later obtain the exact report ID. Figure 4.20 shows how both searches reach the same ordered history.
+**Interpreting risk colors.** A test can hold the movement ID constant and change its returned tier. The reviewer compares the displayed color and text with the tier in the response. When the result is unavailable, the display distinguishes missing evidence from a measured Low value. The same check after a page refresh helps reveal a difference between the event handler and the initial query.
+
+### 4.5.6 AD-06: Historical Analysis and Auditing
+
+Figure 4.11 traces a flagged event from its original storage to a later query. The retained reason belongs to the flagging decision, even when the latest model assessment has changed.
 
 ```mermaid
-flowchart TD
-    S([Start]) --> N1
-    N1["Read report filters"]
-    N2{"IDs and page valid?"}
-    N3["Return input error"]
-    N4["Normalize dates to UTC"]
-    N5["Apply ID and text criteria"]
-    N6["Order and page results"]
-    N7{"Query succeeded?"}
-    N8["Report unavailable history"]
-    N9{"Any matches?"}
-    N10["Display empty results"]
-    N11["Compare origin and reasons"]
-    N1 --> N2
-    N2 -->|No| N3
-    N2 -->|Yes| N4
-    N4 --> N5 --> N6 --> N7
-    N7 -->|No| N8
-    N7 -->|Yes| N9
-    N9 -->|No| N10
-    N9 -->|Yes| N11
-    N3 --> T([Finish])
-    N8 --> T([Finish])
-    N10 --> T([Finish])
-    N11 --> T([Finish])
+flowchart TB
+    A([Transaction flagged]) --> B[Associate event with its original explanation]
+    B --> C[Retain the flagged event in the database]
+    C --> D[Receive a historical query]
+    D --> E[Search matching alerts]
+    E --> F{Query succeeds?}
+    F -->|No| G([Retrieval unavailable])
+    F -->|Yes| H{Matching events?}
+    H -->|No| I([Display an empty result])
+    H -->|Yes| J[Select an alert and its transaction]
+    J --> K{Original reason available?}
+    K -->|No| L([Identify incomplete evidence])
+    K -->|Yes| M[Display transaction and original reasoning]
+    M --> N([Review historical evidence])
 ```
 
-*Figure 4.20: AD-15: Investigate Alert History*
+*Figure 4.11: AD-06: Historical Analysis and Auditing*
+
+The event enters the database when the alerting process commits its result. A later query can find the event independently of the live delivery channel. If several transfers share a parent, the alert’s movement identifier selects the relevant transfer. The analyst can inspect the original comparison and decide whether the evidence justifies further investigation.
+
+The trigger captures the first qualifying reason, score, and severity. The current assessment records the latest model output, including confidence and version. The feature document can also retain a token log index, the reference sample, the traffic adjustment, a watchlist match, and a rescore count. The status history records observed changes only. These fields support comparison of two decisions without implying a complete archive of every historical feature vector.
 
 Exact `alert_id` and `transaction_id` values must be positive integers below $2^{63}$. A partial `tx_hash` match ignores case. Creation dates accept ISO 8601 values and normalize explicit offsets to UTC. A date-only upper bound includes the entire specified day. The service sorts first by descending `created_at` and then by descending `id`. Its default limit is 50, its permitted range is 1 to 100, and the offset must be nonnegative.
 
-### 4.5.16 AD-16: Authenticate a Wallet Session
+**Audit procedure.** A time filter on the alert creation date can exclude a transaction observed on the preceding day. An analyst investigating a delayed assessment first checks the observation time, then the time of the alert, and then the evidence stored with that alert. A second query by alert identifier removes ambiguity about which event a date range selected.
 
-Figure 4.21 follows a sign-in attempt from address selection to room admission. Declining the wallet request ends the interaction before a session exists.
-
-```mermaid
-flowchart TD
-    S([Start]) --> N1
-    N1["Request address"]
-    N2["Issue challenge"]
-    N3{"Holder approves signature?"}
-    N4["Remain signed out"]
-    N5["Submit address, nonce, and signature"]
-    N6["Consume stored challenge"]
-    N7{"Current message and matching signer?"}
-    N8["Reject and require fresh challenge"]
-    N9["Issue 24-hour token"]
-    N10["Read session permissions"]
-    N11["Join authenticated room"]
-    N1 --> N2 --> N3
-    N3 -->|No| N4
-    N3 -->|Yes| N5
-    N5 --> N6 --> N7
-    N7 -->|No| N8
-    N7 -->|Yes| N9
-    N9 --> N10 --> N11
-    N4 --> T([Finish])
-    N8 --> T([Finish])
-    N11 --> T([Finish])
-```
-
-*Figure 4.21: AD-16: Authenticate a Wallet Session*
-
-The nonce store accepts the address and challenge as a pair. Verification consumes that pair before signer recovery. A failed signature therefore requires a newly issued message. On success, the browser stores the bearer token locally and presents it as `auth.token` for the socket connection. The profile reports effective permissions. The resolution endpoint still makes its own authorization decision when invoked.
-
-### 4.5.17 AD-17: Record a Manual Alert
-
-The database requires a parent movement for every report. The missing-parent branch in Figure 4.22 allows a reporter to record a concern before the live worker encounters the hash.
-
-```mermaid
-flowchart TD
-    S([Start]) --> N1
-    N1["Receive authenticated report"]
-    N2{"Actionable severity and valid fields?"}
-    N3["Reject invalid report"]
-    N4["Locate movement by hash"]
-    N5{"Movement exists?"}
-    N6["Use existing ID"]
-    N7["Create provisional parent"]
-    N8["Store independent message and tier"]
-    N9{"Commit succeeds?"}
-    N10["Return failure without publication"]
-    N11["Publish alert and return ID"]
-    N1 --> N2
-    N2 -->|No| N3
-    N2 -->|Yes| N4
-    N4 --> N5
-    N5 -->|Yes| N6
-    N5 -->|No| N7
-    N6 --> N8
-    N7 --> N8
-    N8 --> N9
-    N9 -->|No| N10
-    N9 -->|Yes| N11
-    N3 --> T([Finish])
-    N10 --> T([Finish])
-    N11 --> T([Finish])
-```
-
-*Figure 4.22: AD-17: Record a Manual Alert*
-
-The report route accepts Medium, High, and Critical severity. The storage field allows 500 characters. The service truncates longer reasons and substitutes a default message for empty text. A provisional parent exists to satisfy the foreign key. Its provisional state is excluded from the observed lifecycle when the worker receives the first real evidence. Reporting alone provides no confirmation that a transfer occurred.
-
-### 4.5.18 AD-18: Resolve Selected Alerts
-
-Figure 4.23 places the authorization decision before the distinction between single and bulk closure. Both operations require the same effective permission.
-
-```mermaid
-flowchart TD
-    S([Start]) --> N1
-    N1["Receive closure request"]
-    N2{"Valid session?"}
-    N3["Return 401"]
-    N4{"Operator permitted?"}
-    N5["Return 403"]
-    N6{"Request kind?"}
-    N7["Find requested alert"]
-    N8{"Found?"}
-    N9["Return 404"]
-    N10["Validate ID list"]
-    N11["Select matching open rows"]
-    N12["Commit resolution times"]
-    N13["Emit changes and return result"]
-    N14{"List valid?"}
-    N15["Return 400"]
-    N1 --> N2
-    N2 -->|No| N3
-    N2 -->|Yes| N4
-    N4 -->|No| N5
-    N4 -->|Yes| N6
-    N6 -->|Single| N7
-    N6 -->|Bulk| N10
-    N7 --> N8
-    N8 -->|No| N9
-    N8 -->|Yes| N12
-    N10 --> N14
-    N14 -->|No| N15
-    N14 -->|Yes| N11
-    N11 --> N12 --> N13
-    N3 --> T([Finish])
-    N5 --> T([Finish])
-    N9 --> T([Finish])
-    N13 --> T([Finish])
-    N15 --> T([Finish])
-```
-
-*Figure 4.23: AD-18: Resolve Selected Alerts*
-
-Individual closure addresses a resource by its primary key. Bulk closure selects matching open rows in one transaction. A repeated ID in the input cannot create a second row to close. The response identifies the changed records through `resolved_ids` and `resolved_count`. A reviewer can compare those values with the intended selection before treating a batch as complete.
-
-### 4.5.19 AD-19: Assess Submitted Transactions
-
-The two submission resources share a persistence path. Figure 4.24 locates the later decision that changes the response when the detector is unavailable.
-
-```mermaid
-flowchart TD
-    S([Start]) --> N1
-    N1["Receive authenticated submission"]
-    N2{"Required fields valid?"}
-    N3["Reject invalid data"]
-    N4{"Hash already stored?"}
-    N5["Return conflict"]
-    N6["Score and commit observation"]
-    N7{"Validation requested?"}
-    N8["Return score and availability"]
-    N9{"Result available?"}
-    N10["Return advisory decision"]
-    N11["Return 503 with movement ID"]
-    N1 --> N2
-    N2 -->|No| N3
-    N2 -->|Yes| N4
-    N4 -->|Yes| N5
-    N4 -->|No| N6
-    N6 --> N7
-    N7 -->|No| N8
-    N7 -->|Yes| N9
-    N9 -->|Yes| N10
-    N9 -->|No| N11
-    N3 --> T([Finish])
-    N5 --> T([Finish])
-    N8 --> T([Finish])
-    N10 --> T([Finish])
-    N11 --> T([Finish])
-```
-
-*Figure 4.24: AD-19: Assess Submitted Transactions*
-
-The scoring route requires a transaction hash. Validation also requires the source chain, destination chain, and a positive amount. A duplicate submitted hash yields `DUPLICATE_TX_HASH`. This client contract differs from the worker’s responsibility to merge repeated observations. Because a validation outage can still produce a committed record, a client should check the returned ID before deciding whether any further submission is appropriate.
-
-### 4.5.20 AD-20: Distribute Committed Events
-
-In Figure 4.25, a status sample can enter the delivery path directly. A movement update first requires confirmation that the write succeeded.
-
-```mermaid
-flowchart TD
-    S([Start]) --> N1
-    N1["Receive event candidate"]
-    N2{"Status sample?"}
-    N3{"Database commit complete?"}
-    N4["Suppress failed change"]
-    N5["Remove expired connections"]
-    N6["Emit eligible room event"]
-    N7{"Alert notification configured?"}
-    N8["Dispatch asynchronous request"]
-    N9["Record receiver outcome"]
-    N10["Complete local delivery"]
-    N1 --> N2
-    N2 -->|Yes| N5
-    N2 -->|No| N3
-    N3 -->|No| N4
-    N3 -->|Yes| N5
-    N5 --> N6 --> N7
-    N7 -->|Yes| N8
-    N7 -->|No| N10
-    N8 --> N9
-    N4 --> T([Finish])
-    N9 --> T([Finish])
-    N10 --> T([Finish])
-```
-
-*Figure 4.25: AD-20: Distribute Committed Events*
-
-Committed movement changes can generate `new_transaction`, and qualifying assessments can also produce `new_anomaly`. Alert creation or change uses `new_alert`, while closure uses `alert_resolved`. The status broadcaster supplies `node_status` independently. Webhook transmission has a five-second timeout and does not hold the database transaction open. A notification failure therefore requires delivery investigation without reversing the underlying review decision.
-
-### 4.5.21 AD-21: Retrieve Account and Validator Details
-
-Figure 4.26 separates a public balance request from an authenticated validator query. Each branch has its own indicator of whether the requested information was found.
-
-```mermaid
-flowchart TD
-    S([Start]) --> N1
-    N1["Choose lookup"]
-    N2{"Validator details?"}
-    N3["Check session and address"]
-    N4{"Authorized and complete?"}
-    N5["Reject request"]
-    N6["Query validator registry"]
-    N7["Return found flag and details"]
-    N8["Query account balance"]
-    N9{"Provider succeeded?"}
-    N10["Return measured balance and unit"]
-    N11["Indicate unavailable balance"]
-    N1 --> N2
-    N2 -->|Yes| N3
-    N2 -->|No| N8
-    N3 --> N4
-    N4 -->|No| N5
-    N4 -->|Yes| N6
-    N6 --> N7
-    N8 --> N9
-    N9 -->|Yes| N10
-    N9 -->|No| N11
-    N5 --> T([Finish])
-    N7 --> T([Finish])
-    N10 --> T([Finish])
-    N11 --> T([Finish])
-```
-
-*Figure 4.26: AD-21: Retrieve Account and Validator Details*
-
-The public balance response includes an address, balance, denomination, and an inner success indicator. The numerical field can have a default even when the provider fails, so a consumer must inspect the indicator before displaying a number. The protected validator resource instead returns an address, `found`, and `details`. A missing address is an input error distinct from a completed lookup with no matching validator.
-
-### 4.5.22 AD-22: Relay a Signed Transaction
-
-A syntactically acceptable payload can still fail at the provider. Figure 4.27 keeps those outcomes distinct from a later execution result.
-
-```mermaid
-flowchart TD
-    S([Start]) --> N1
-    N1["Receive signed EVM request"]
-    N2{"Session valid?"}
-    N3["Reject unauthenticated call"]
-    N4["Read raw envelope"]
-    N5{"Prefix and hexadecimal format valid?"}
-    N6["Return format error"]
-    N7["Forward signed bytes"]
-    N8{"Provider accepted request?"}
-    N9["Return provider failure"]
-    N10["Return submission hash"]
-    N11["Await separate chain evidence"]
-    N1 --> N2
-    N2 -->|No| N3
-    N2 -->|Yes| N4
-    N4 --> N5
-    N5 -->|No| N6
-    N5 -->|Yes| N7
-    N7 --> N8
-    N8 -->|No| N9
-    N8 -->|Yes| N10
-    N10 --> N11
-    N3 --> T([Finish])
-    N6 --> T([Finish])
-    N9 --> T([Finish])
-    N11 --> T([Finish])
-```
-
-*Figure 4.27: AD-22: Relay a Signed Transaction*
-
-The raw EVM branch checks the prefix, minimum length, and hexadecimal content before calling the node manager. These checks cannot establish that the payload will execute. The provider may return an error inside a successful HTTP exchange. A separate structured Cosmos request path exists in the service, but this use case concerns externally signed EVM bytes. The structured path constructs a message with an empty signature list, so it cannot establish that a client signed the transaction.
-
-### 4.5.23 AD-23: Launch an Isolated Monitoring Session
-
-Figure 4.28 shows how the launcher selects storage and handles an unsupported simulation request before starting the application services.
-
-```mermaid
-flowchart TD
-    S([Start]) --> N1
-    N1["Parse launcher flags"]
-    N2{"Demo mode?"}
-    N3["Ignore any simulator request"]
-    N4["Reject shared database URL"]
-    N5["Enable live worker"]
-    N6{"Distinct database URL?"}
-    N7["Disable worker and checkpoints"]
-    N8["Migrate selected database"]
-    N9{"Migration successful?"}
-    N10["Stop startup"]
-    N11["Start backend and check health"]
-    N12{"Healthy?"}
-    N13["Start console"]
-    N14["Run simulator only if requested in demo"]
-    N1 --> N2
-    N2 -->|No| N3
-    N3 --> N5
-    N2 -->|Yes| N6
-    N6 -->|No| N4
-    N6 -->|Yes| N7
-    N5 --> N8
-    N7 --> N8
-    N8 --> N9
-    N9 -->|No| N10
-    N9 -->|Yes| N11
-    N11 --> N12
-    N12 -->|No| N10
-    N12 -->|Yes| N13
-    N13 --> N14
-    N4 --> T([Finish])
-    N10 --> T([Finish])
-    N14 --> T([Finish])
-```
-
-*Figure 4.28: AD-23: Launch an Isolated Monitoring Session*
-
-The launcher sets `NEXT_PUBLIC_DEMO_MODE` for the console and selects `DEMO_DATABASE_URL` before migrations. It rejects matching live and demo URL strings. Different strings can still identify the same physical database through aliases, so the operator must choose genuinely separate storage. The demo configuration clears `VALIGUARD_CHECKPOINT_PATH` and disables the worker. The optional simulator submits synthetic HTTP traffic only in that mode.
+**Context of a volume spike.** A statement that volume increased tenfold requires a comparable quantity, a reference value, and the unit of comparison. A ratio based on a previous maximum differs from one based on a median. The reviewer checks the method recorded for the decision. If the reference quantity is absent or zero, a numerical ratio cannot be reconstructed from that evidence.
 
 ## 4.6 Sequence Diagrams
 
-The sequence models identify the order in which participants exchange requests and results. Conditional fragments separate normal execution from failure or recovery. A loop represents repeated work within one interaction. The service labels refer to logical responsibilities, some of which share the same process.
+The sequence diagrams identify when an observation becomes available to the next participant. The interactions distinguish a synchronization check from a successful start, an assessment from a persisted alert, and a committed record from a notification that has reached its recipient.
 
-### 4.6.1 SD-01: Prepare the Node Host
+### 4.6.1 SD-01: Automated Node Orchestration Module
 
-Figure 4.29 orders the host checks and binary request. The binary source receives no request during a preview.
+Figure 4.12 follows a deployment request from the operator to the local node. The sequence shows how automated synchronization depends on a successful startup.
 
 ```mermaid
 sequenceDiagram
-    participant A as Operator
-    participant B as Setup manager
-    participant C as Host runtime
-    participant D as Binary source
-    A->>B: Request setup or preview
-    B->>C: Identify platform and available runtimes
-    C-->>B: Platform and runtime capabilities
-    alt Preview requested
-        B-->>A: Return resolved target
-    else Native installation
-        B->>C: Read cores, memory, and free disk
-        C-->>B: Resource measurements
-        opt All minimum checks pass
-            B->>D: Request compatible binary
-            D-->>B: Return installation artifact
-            B->>C: Install and verify executable
+    actor O as Operator
+    participant S as Python setup
+    participant H as Host
+    participant N as QIE node
+    participant Q as QIE peers
+    O->>S: Run full deployment
+    S->>H: Check resources and client
+    H-->>S: Host readiness
+    alt Host is ready
+        S->>H: Install and configure qied
+        H->>N: Start the configured node
+        N->>Q: Request chain data
+        Q-->>N: Supply blocks
+        loop Until synchronized or checks exhausted
+            S->>N: Read local height and sync flag
+            N-->>S: Report current state
         end
-        B-->>A: Report preparation outcome
+        S-->>O: Return synchronization outcome
+    else Host cannot proceed
+        S-->>O: Identify failed prerequisite
     end
 ```
 
-*Figure 4.29: SD-01: Prepare the Node Host*
+*Figure 4.12: SD-01: Automated Node Orchestration Module*
+
+The Python utility initiates synchronization by starting a configured daemon with access to peers. The block exchange proceeds independently of the status requests. The setup manager interprets the local response after each check. If the check interval ends first, the operator has an incomplete verification result.
 
 The setup manager resolves the requested target before it contacts a binary source. A preview ends after resolution. In a native run, the resource result gates the binary request. This ordering lets a test verify the absence of installation calls as well as the text of a failed report.
 
-### 4.6.2 SD-02: Configure and Verify a Node
-
-Only the self-hosted path in Figure 4.30 can start a local service. The remote path begins with an existing endpoint.
-
-```mermaid
-sequenceDiagram
-    participant A as Operator
-    participant B as Setup manager
-    participant C as Runtime
-    participant D as Node manager
-    participant E as QIE endpoint
-    A->>B: Apply selected target and options
-    alt Self-hosted deployment
-        B->>C: Prepare target files and genesis as applicable
-        opt Startup enabled
-            B->>C: Start qied or container
-            C-->>B: Startup result
-            opt Waiting enabled and startup succeeded
-                B->>D: Check loopback synchronization
-                D->>E: Request local status
-                E-->>D: Local progress
-                D-->>B: Verified or incomplete synchronization
-            end
-        end
-    else Remote target
-        B->>D: Check configured remote URLs
-        D->>E: Probe remote endpoint
-        E-->>D: Remote status
-        D-->>B: Remote evidence
-    end
-    B-->>A: Return target-specific report
-```
-
-*Figure 4.30: SD-02: Configure and Verify a Node*
-
 The runtime participates only in a self-hosted deployment. When a bounded wait is requested, the node manager repeats the status exchange until synchronization is verified or the attempt budget is exhausted. A remote endpoint cannot supply the missing startup result of a local process.
 
-### 4.6.3 SD-03: Report Service and Feed Health
+**Interpreting a retry.** A test node can return a rising sequence of heights while its synchronization flag continues to indicate that it is catching up. A final response with the same height and a completed synchronization indicator changes the deployment outcome. A test that compares only successive heights would fail to distinguish these cases.
 
-The status API in Figure 4.31 can read current feed health without repeating a recent upstream node probe.
+### 4.6.2 SD-02: Real-Time Data Ingestion Pipeline
 
-```mermaid
-sequenceDiagram
-    participant A as Browser
-    participant B as Status API
-    participant C as Node manager
-    participant D as Worker
-    participant E as Detector
-    A->>B: Request node status
-    alt Cache expired
-        B->>C: Probe supported status interfaces
-        C-->>B: Height and available sync evidence
-    else Cache valid
-        B->>B: Read cached telemetry
-    end
-    opt Worker available
-        B->>D: Read feed health
-        D-->>B: Mempool and receipt states
-    end
-    B->>E: Check loaded state
-    E-->>B: Detector readiness
-    B-->>A: Return combined public response
-```
-
-*Figure 4.31: SD-03: Report Service and Feed Health*
-
-A browser request can reuse cached node information while reading a newer worker summary. The resulting object is a composite observation. A client that receives the same height twice within the cache interval has insufficient evidence to conclude that block production stopped.
-
-### 4.6.4 SD-04: Collect Network Observations
-
-Figure 4.32 uses parallel message groups to show which exchanges can finish while another reader waits for execution evidence.
+Figure 4.13 shows the pending reader and the block reader working in parallel. A transaction may first appear in either branch.
 
 ```mermaid
 sequenceDiagram
-    participant A as Worker
-    participant B as Pending readers
-    participant C as QIE manager
-    participant D as Chain loop
-    participant E as Checkpoint store
-    A->>B: Start enabled pending readers
-    A->>D: Start block processing
-    par Pending path
-        B->>C: Request pending transactions
-        C-->>B: Objects or unsupported method
-        opt No eligible EVM objects
-            B->>C: Read pending pool entries
-            C-->>B: Pending candidates
-        end
-        B-->>A: Emit observations and health
-    and Block path
-        D->>E: Read completed heights
-        E-->>D: Stored position if available
-        D-->>C: Fetch numbered blocks and receipts
-        C->>D: Execution evidence and snapshot data
-        D-->>A: Submit observations for processing
-        opt Height completed
-            D->>E: Save completed height
-        end
+    participant M as QIE mempool
+    participant R as QIE RPC
+    participant W as Ingestion worker
+    participant D as Movement store
+    participant S as Scorer
+    par Pending loop
+        W->>M: Read pending transactions
+        M-->>W: Pending observations
+    and Chain loop
+        W->>R: Read blocks and execution results
+        R-->>W: Transactions and receipts
+    end
+    loop For each available observation
+        W->>W: Decode and identify movements
+        W->>D: Look up parent and movement keys
+        D-->>W: Prior evidence if present
+        W->>W: Reconcile execution and amount
+        W->>S: Supply current observation
+        S-->>W: Staged assessment or unscored record
+        W->>D: Commit associated changes
+        D-->>W: Accepted identity
     end
 ```
 
-*Figure 4.32: SD-04: Collect Network Observations*
+*Figure 4.13: SD-02: Real-Time Data Ingestion Pipeline*
+
+The parallel region represents independent recurring readers. The worker handles each available result as it arrives. A pending read can supply an observation while the block reader is waiting for receipts. The database lookup establishes whether the new evidence describes an existing movement or another transfer within the same parent.
 
 A worker launch creates independent pending readers. The chain loop uses the last completed height for a given database and chain. A restart resumes at the following height. An interrupted height may be read again, which makes the movement-level duplicate check essential.
 
-### 4.6.5 SD-05: Decode Asset Movements
-
-The loop in Figure 4.33 repeats the metadata decision for each eligible transfer event. Failure to identify one token’s precision leaves other amounts usable.
-
-```mermaid
-sequenceDiagram
-    participant A as Worker
-    participant B as Decoder
-    participant C as Receipt data
-    participant D as Token metadata
-    A->>B: Decode parent and supplied evidence
-    alt Supported Cosmos or IBC message
-        B->>B: Derive parties, denominations, and message keys
-    else EVM execution
-        B->>C: Inspect outcome and event list
-        C-->>B: Receipt fields
-        opt Successful receipt
-            loop Each eligible transfer log
-                B->>D: Read decimals and symbol
-                D-->>B: Available metadata
-                B->>B: Retain units or mark quantity unknown
-            end
-        end
-        B->>B: Preserve independent native payment
-    end
-    B-->>A: Return normalized movements
-```
-
-*Figure 4.33: SD-05: Decode Asset Movements*
-
 The decoder evaluates the receipt outcome before expanding token logs. The inner loop operates on eligible transfer events, so repeated or removed entries do not generate additional movements. Missing precision affects only the relevant quantity. Other transfers from the same parent remain usable.
-
-### 4.6.6 SD-06: Reconcile and Persist Movements
-
-Figure 4.34 places the durable commit between the proposed key change and the visible update. A rejected write ends before external publication.
-
-```mermaid
-sequenceDiagram
-    participant A as Worker
-    participant B as Database session
-    participant C as Scorer
-    participant D as Asset history
-    participant E as Event service
-    A->>B: Find movement and lock local processing path
-    B-->>A: Existing identity and status
-    alt Duplicate or stale observation
-        A->>A: Skip unchanged record
-    else Material evidence
-        opt Native payment needs bare key
-            A->>B: Reassign token key on existing row
-        end
-        A->>C: Stage movement and assessment
-        C-->>B: Write related detection and alert
-        A->>B: Commit session
-        alt Commit accepted
-            B-->>A: Durable IDs
-            opt Key changed
-                A->>D: Rename existing history key
-            end
-            A->>E: Publish committed movement
-        else Commit rejected
-            B-->>A: Roll back and report failure
-        end
-    end
-```
-
-*Figure 4.34: SD-06: Reconcile and Persist Movements*
 
 The worker invokes the scorer inside its own session. This lets the key change, any new native payment, and dependent evidence succeed together. A rollback prevents the event callback and the post-commit history rename. The sequence concerns ordering inside one worker and does not imply a distributed lock.
 
-### 4.6.7 SD-07: Extract Asset-Specific Features
+**Evidence of continuity.** A controlled test delays a block response while the mempool continues to return newly identified transactions. The arrival time of each pending observation is compared with the start and end of the delay. Pending records accepted during the interval provide direct evidence of independent progress. Merely observing two active worker threads would give weaker evidence.
 
-The extractor in Figure 4.35 obtains the reference sample before updating the current movement. This ordering matters when the same hash arrives twice.
+### 4.6.3 SD-03: AI-Powered Anomaly Scoring Engine
+
+Figure 4.14 orders the historical lookup, feature calculation, inference, and return of the bounded risk score.
 
 ```mermaid
 sequenceDiagram
-    participant A as Scorer
-    participant B as Anomaly model
-    participant C as Asset extractor
-    participant D as History
-    A->>B: Supply hash, time, value, and parties
-    B->>B: Select extractor by asset key
-    B->>C: Request prior positive values
-    C->>D: Exclude matching hash and later times
-    D-->>C: Eligible sample
-    C-->>B: Prior values and count
-    B->>C: Compare amount and extract inputs
-    C->>C: Calculate sender cadence and time pairs
-    C->>D: Upsert the current observation
-    C-->>B: Six values and comparison evidence
-    B-->>A: Return evidence with model result
+    participant W as Worker
+    participant S as Scorer
+    participant H as Asset history
+    participant M as ML detector
+    participant D as Data store
+    loop For every ingested transaction and movement
+        W->>S: Supply current transaction evidence
+        S->>H: Select prior comparable activity
+        H-->>S: Reference and deviation features
+        S->>M: Evaluate the feature vector
+        alt Inference succeeds
+            M-->>S: Return decision value
+            S->>S: Compute risk within 0 to 100
+            S->>D: Stage score and evidence
+            S-->>W: Return assessment
+        else Inference unavailable
+            M-->>S: No usable result
+            S->>D: Stage observation without a score
+            S-->>W: Identify outstanding assessment
+        end
+    end
 ```
 
-*Figure 4.35: SD-07: Extract Asset-Specific Features*
+*Figure 4.14: SD-03: AI-Powered Anomaly Scoring Engine*
+
+The scoring service obtains a historical comparison before asking the model for a decision. The model supplies a decision value, and the wrapper produces the score used by the alert policy. If the detector is unavailable, the worker can preserve the observation in the same database session. Recovery begins from that retained evidence.
 
 Snapshotting the prior amounts prevents the transfer from increasing its own reference value. The frequency calculation removes an earlier representation of the same hash, then counts the current observation once in the recent sender window. The two operations serve different statistical purposes.
 
-### 4.6.8 SD-08: Score Movements and Recover Missing Results
-
-A stored movement can outlive an unsuccessful attempt to score it. Figure 4.36 follows the initial call and a possible recovery pass.
-
-```mermaid
-sequenceDiagram
-    participant A as Scorer
-    participant B as Anomaly model
-    participant C as Watchlist
-    participant D as Detector
-    participant E as Repository
-    A->>B: Request movement assessment
-    B->>C: Match sender and receiver
-    C-->>B: Match evidence if present
-    B->>D: Predict from six inputs
-    alt Detector succeeds
-        D-->>B: Prediction and decision value
-        B->>B: Scale risk and apply contextual rules
-        B-->>A: Score, confidence, version, and timing
-        A->>E: Stage assessment
-    else Detector unavailable
-        D-->>B: No usable prediction
-        B-->>A: Report missing inference
-        A->>E: Retain existing score or persist null
-        opt Later recovery with loaded detector
-            A->>E: Select eligible unscored rows
-            E-->>A: Recovery batch
-            A->>B: Score stored movement again
-        end
-    end
-```
-
-*Figure 4.36: SD-08: Score Movements and Recover Missing Results*
-
 The original request can finish with a retained observation and no detection. A later recovery cycle revisits the stored row through the same evaluator. The client must distinguish the original observation time, execution outcome, and time at which a score became available.
 
-### 4.6.9 SD-09: Manage Automatic Alerts
+**Evaluating the sequence.** A replay can supply observations in an order that differs from their blockchain timestamps. The evaluator records the timestamp of the transaction, the comparison interval, and the sample count used in the scoring call. Including a later transaction in an earlier reference sample would give the detector information that was unavailable at the time under examination.
 
-Figure 4.37 illustrates how the scoring operation uses a stored link or legacy evidence before changing an alert.
+### 4.6.4 SD-04: Real-Time Alerting Mechanism
 
-```mermaid
-sequenceDiagram
-    participant A as Scorer
-    participant B as Link resolver
-    participant C as Session
-    participant D as Event service
-    A->>B: Locate owned automatic report
-    B->>C: Read linked ID or legacy candidates
-    C-->>B: Matching records
-    B-->>A: Ownership and closure state
-    alt First qualifying result
-        A->>C: Insert alert and retain its ID
-    else Open report remains actionable
-        A->>C: Update current tier and message
-    else Open report falls below threshold
-        A->>C: Set closure time and preserve tier
-    else Closed or ambiguous ownership
-        A->>A: Leave existing reports intact
-    end
-    C-->>A: Return committed outcome through caller
-    opt Change committed
-        A->>D: Announce alert state through caller
-    end
-```
-
-*Figure 4.37: SD-09: Manage Automatic Alerts*
-
-The sequence shows the scoring operation together with its caller’s commit callback. A report can be updated only when its ownership is established. If the alert has been resolved, the scorer can still refresh the detection without creating another automatic investigation.
-
-### 4.6.10 SD-10: Classify Risk Severity
-
-The scorer in Figure 4.38 queries a shared policy for the tier and its membership in the alerting set.
+Figure 4.15 follows the first threshold breach for a transaction from the score comparison to receipt of a labeled notification.
 
 ```mermaid
 sequenceDiagram
-    participant A as Scorer
-    participant B as Severity policy
-    participant C as Detection
-    participant D as Movement
-    A->>B: Submit available score
-    alt Score at least 80
-        B-->>A: Critical
-    else Score at least 60
-        B-->>A: High
-    else Score at least 40
-        B-->>A: Medium
-    else Lower score
-        B-->>A: Low
+    participant S as Scorer
+    participant W as Worker
+    participant P as Severity policy
+    participant D as Database
+    participant E as Event service
+    actor A as Analyst
+    W->>S: Process observation
+    S->>P: Evaluate a valid score
+    P-->>S: Return classification
+    alt Medium or High or Critical
+        S->>D: Stage alert and original reason
+        D-->>S: Return alert identity
+        S-->>W: Return staged result
+        W->>D: Commit changes
+        alt Commit succeeds
+            D-->>W: Confirm write
+            W->>E: Dispatch alert immediately
+            E-->>A: Send immediate labeled alert
+        else Write fails
+            D-->>W: Report rollback
+        end
+    else Below the threshold
+        S->>D: Stage assessment alone
+        S-->>W: Return nonqualifying result
+        W->>D: Commit assessment
     end
-    A->>C: Store current tier and score
-    A->>B: Check alerting membership
-    B-->>A: Boolean priority flag
-    A->>D: Update score and flag
 ```
 
-*Figure 4.38: SD-10: Classify Risk Severity*
+*Figure 4.15: SD-04: Real-Time Alerting Mechanism*
+
+The first decision identifies a qualifying score. The second establishes whether the alert has a durable identity that the recipient can query. The caller invokes the event service following a successful commit. There is no scheduled history poll between the successful write and the notification request.
 
 The caller first obtains the severity string and then checks whether that tier belongs to the actionable set. This sequence keeps the stored classification consistent with the flag used for filtering. It starts only after inference has produced a valid numerical result.
 
-### 4.6.11 SD-11: Preserve Assessment Evidence
-
-A stable alert identifier becomes available during creation of the first qualifying report. Figure 4.39 places that exchange before the application saves the reference.
-
-```mermaid
-sequenceDiagram
-    participant A as Scorer
-    participant B as Detection
-    participant C as Alert record
-    participant D as Session
-    A->>B: Read previous feature document
-    B-->>A: Existing trigger and observed states
-    A->>B: Replace current assessment fields
-    opt First qualifying assessment
-        A->>C: Obtain automatic alert ID
-        C-->>A: Stable alert identifier
-        A->>B: Save original score, tier, and reason
-    end
-    A->>B: Merge applicable status and model evidence
-    B->>D: Stage feature document
-    A->>D: Commit through owning caller
-    D-->>A: Confirm stored evidence
-```
-
-*Figure 4.39: SD-11: Preserve Assessment Evidence*
-
-The service needs the alert identifier before it can record the application-level link. Subsequent assessments reuse that link. They update the model fields and may add observed execution changes, but the original trigger retains the reason that justified opening the alert.
-
-### 4.6.12 SD-12: Review the Movement Feed
-
-Figure 4.40 follows a reviewer who selects a movement while a new event arrives. The detail request uses the ID from the frozen view.
-
-```mermaid
-sequenceDiagram
-    participant A as Reviewer
-    participant B as Console
-    participant C as History API
-    participant D as Event client
-    participant E as Detail drawer
-    A->>B: Open Transactions
-    B->>C: Query recent page with limit 15
-    C-->>B: Movement rows and total
-    A->>B: Pause visible list
-    D-->>B: Deliver new movement or update
-    B->>B: Merge underlying data and retain snapshot
-    A->>B: Select visible movement
-    B->>E: Open by stable ID
-    E-->>C: Request exact transaction ID
-    C->>E: Saved features and model version
-    E-->>A: Display recorded assessment
-    A->>B: Resume monitoring
-    B->>C: Refresh first page
-    C-->>B: Current rows
-```
-
-*Figure 4.40: SD-12: Review the Movement Feed*
-
-The console preserves the visible list independently of the current collection. A detail request still reads durable evidence by ID and can therefore reveal a later assessment than the frozen row. Resuming refreshes the list so that the operator can reconcile the two views.
-
-### 4.6.13 SD-13: Monitor Validator Operations
-
-The two request paths in Figure 4.41 allow a browser to display public health before it finishes loading the validator directory.
-
-```mermaid
-sequenceDiagram
-    participant A as Operator
-    participant B as Console
-    participant C as Status API
-    participant D as Analytics API
-    participant E as Chain provider
-    A->>B: Open validator view
-    par Operational context
-        B->>C: Request public telemetry
-        C-->>B: Node, feed, and detector states
-    and Validator context
-        B->>D: Request validator statistics
-        D->>E: Query consensus power
-        alt Power returned
-            E-->>D: Validator power map
-        else Power unavailable
-            D->>D: Derive supported stake shares
-        end
-        D-->>B: Return rows and power source
-    end
-    B->>B: Combine connection and telemetry labels
-    B-->>A: Display validator directory
-```
-
-*Figure 4.41: SD-13: Monitor Validator Operations*
-
-A delay in the protected statistics request need not suppress the latest public node status. The console adds the browser transport state to the received telemetry. Power provenance travels with the analytical response, even though the internal source name is omitted from the visible directory.
-
-### 4.6.14 SD-14: Analyze Traffic and Risk
-
-Figure 4.42 separates historical queries from the arrival of a live timing sample. The latter may occur well after the charts first appear.
-
-```mermaid
-sequenceDiagram
-    participant A as Analyst
-    participant B as Analytics view
-    participant C as Flask API
-    participant D as Database
-    participant E as Timing panel
-    A->>B: Select Analytics
-    B->>C: Request seven daily buckets
-    C->>D: Read movement and detection groups
-    D-->>C: Parent keys, amounts, and tiers
-    C->>C: Apply attribution and unit rules
-    C-->>B: Distinct counts and volumes
-    B->>C: Request routes and stored evaluation
-    C-->>B: Route data and saved metrics
-    opt Valid live inference sample
-        B->>E: Append sample to bounded window
-        E-->>B: Updated latency summary
-    end
-    B-->>A: Present separate charts and units
-```
-
-*Figure 4.42: SD-14: Analyze Traffic and Risk*
-
-The API returns aggregates computed over stored records. The timing panel uses valid events observed in the current browser session. A reviewer can therefore retrieve a week of historical activity immediately after login and still have no evidence about the current inference latency.
-
-### 4.6.15 SD-15: Investigate Alert History
-
-The invalid-query branch in Figure 4.43 returns before the database counts the matching records.
-
-```mermaid
-sequenceDiagram
-    participant A as Reviewer
-    participant B as Alert view
-    participant C as Alert API
-    participant D as Database
-    A->>B: Apply filters or exact ID
-    B->>C: Send authenticated history query
-    C->>C: Validate bounds and UTC interval
-    alt Invalid selection
-        C-->>B: Return HTTP 400
-        B-->>A: Explain invalid selection
-    else Valid selection
-        C->>D: Count matches and read ordered page
-        D-->>C: Reports with movement and detection
-        C->>C: Resolve origin and trigger
-        C-->>B: Return total and matching records
-        B-->>A: Display report and latest reason
-    end
-```
-
-*Figure 4.43: SD-15: Investigate Alert History*
-
-For an exact movement query, several reports may be valid results. The service determines the origin of each record and returns the original reason separately from the latest assessment. The console can display an empty page as a completed search because the request itself succeeded.
-
-### 4.6.16 SD-16: Authenticate a Wallet Session
-
-Figure 4.44 places challenge consumption before signer verification and token issuance. A failed proof cannot reuse the original challenge.
-
-```mermaid
-sequenceDiagram
-    participant A as Console
-    participant B as Wallet
-    participant C as Auth API
-    participant D as Nonce store
-    participant E as Socket service
-    A->>C: Request challenge for address
-    C->>D: Issue address-bound nonce
-    D-->>C: Message and expiry
-    C-->>A: Return challenge
-    A->>B: Sign the exact message
-    B-->>A: EIP-191 signature
-    A->>C: Submit address, nonce, and signature
-    C->>D: Consume address and nonce
-    D-->>C: Stored message or missing challenge
-    alt Current challenge and matching signer
-        C-->>A: Token and operator flag
-        A->>C: Request current session profile
-        C-->>A: Address and expiration
-        A->>E: Connect with token
-        E-->>A: Join dashboard room
-    else Invalid or expired proof
-        C-->>A: Reject and require new challenge
-    end
-```
-
-*Figure 4.44: SD-16: Authenticate a Wallet Session*
-
-The browser requests a challenge from `POST /api/v1/auth/request-nonce` and submits the signature to `POST /api/v1/auth/verify`. It reads `GET /api/v1/auth/me` to confirm the resulting identity and permissions. A later authentication rejection or socket disconnect can prompt a session check before reconnection.
-
-### 4.6.17 SD-17: Record a Manual Alert
-
-A report can arrive before the corresponding hash appears in a chain feed. Figure 4.45 identifies the additional write required in that situation.
-
-```mermaid
-sequenceDiagram
-    participant A as Reporter
-    participant B as Report API
-    participant C as Database session
-    participant D as Socket service
-    participant E as Webhook
-    A->>B: Submit hash, severity, and reason
-    B->>B: Validate request and normalize tier
-    B->>C: Find parent movement
-    alt Parent absent
-        B->>C: Insert provisional parent and obtain ID
-    else Parent present
-        C-->>B: Return ID and available detection
-    end
-    B->>C: Insert separate manual report
-    B->>C: Commit related records
-    C-->>B: Durable report ID
-    B->>D: Emit manual report
-    opt Receiver configured
-        B->>E: Dispatch asynchronous alert
-    end
-    B-->>A: Return report ID
-```
-
-*Figure 4.45: SD-17: Record a Manual Alert*
-
-The service creates a provisional movement and an alert in one session if the parent is missing. A subsequent report for that hash reuses the parent while receiving its own ID. The API emits the submitted trigger separately from any available model reason.
-
-### 4.6.18 SD-18: Resolve Selected Alerts
-
-The bulk path can produce several resolution events from a single database transaction. Figure 4.46 places each event after commit.
-
-```mermaid
-sequenceDiagram
-    participant A as Operator
-    participant B as Alert API
-    participant C as Access policy
-    participant D as Database
-    participant E as Socket service
-    A->>B: Request individual or bulk closure
-    B->>C: Verify token and operator status
-    alt Access denied
-        C-->>B: No effective permission
-        B-->>A: Return 401 or 403
-    else Access permitted
-        C-->>B: Operator confirmed
-        B->>D: Select individual or matching open rows
-        D-->>B: Selected reports
-        opt Records eligible for closure
-            B->>D: Commit resolution times
-            D-->>B: Updated report IDs
-            loop Each committed closure
-                B->>E: Emit resolved alert ID
-            end
-        end
-        B-->>A: Return individual result or batch summary
-    end
-```
-
-*Figure 4.46: SD-18: Resolve Selected Alerts*
-
-An individual request uses `PATCH /api/v1/alerts/{alert_id}/resolve`. Bulk requests use `POST` or `PATCH` at `/api/v1/alerts/resolve-bulk` with `alert_ids`. The returned bulk count refers to rows changed in that operation. An operator who repeats the same successful batch can receive zero new closures.
-
-### 4.6.19 SD-19: Assess Submitted Transactions
-
-Figure 4.47 identifies the submission outcome in which the record is durable but the validation decision remains unavailable.
-
-```mermaid
-sequenceDiagram
-    participant A as API client
-    participant B as Submission API
-    participant C as Scoring service
-    participant D as Session
-    participant E as Event callback
-    A->>B: Supply hash and route-specific data
-    B->>D: Check stored identity
-    alt Existing hash
-        B-->>A: Return HTTP 409
-    else New submission
-        B->>C: Evaluate and stage movement
-        C->>D: Store available assessment and alert
-        C-->>B: Return score or unavailable result
-        B->>D: Commit observation
-        D-->>B: Return saved IDs
-        B->>E: Publish applicable events
-        alt Validation without a score
-            B-->>A: Return HTTP 503 and saved ID
-        else Scoring or completed validation
-            B-->>A: Return HTTP 200 and result
-        end
-    end
-```
-
-*Figure 4.47: SD-19: Assess Submitted Transactions*
-
-The two submission resources share scoring behavior. If the worker is active and uses the same database manager, the score route can pass the payload through the worker’s normalization path. Validation evaluates the threshold only when a usable score exists. This prevents an unavailable detector from authorizing a favorable decision.
-
-### 4.6.20 SD-20: Distribute Committed Events
-
-The renewal exchange in Figure 4.48 restores a subscription after interruption. The console then requests the current state of the records.
-
-```mermaid
-sequenceDiagram
-    participant A as Commit callback
-    participant B as Socket manager
-    participant C as Session registry
-    participant D as Console
-    participant E as Webhook receiver
-    A->>B: Supply durable movement or alert
-    B->>C: Inspect active room members
-    C-->>B: Session expirations
-    opt Expired sessions exist
-        B->>C: Remove expired connections
-    end
-    B->>D: Send appropriate event and ID
-    D->>D: Merge by movement or alert ID
-    opt Configured alert receiver
-        A->>E: Start asynchronous notification
-    end
-    opt Reconnection after interruption
-        D-->>B: Present current token
-        B->>D: Restore eligible subscription
-        D->>D: Request current history
-    end
-```
-
-*Figure 4.48: SD-20: Distribute Committed Events*
+The sequence shows the scoring operation together with its caller’s commit callback. A report can be updated only when its ownership is established. If the alert has been resolved, the scorer can still refresh the detection without creating another automatic investigation.
 
 Before sending to the protected room, the manager checks for expired sessions. The callback can separately dispatch an HTTP notification. Reconnection restores eligibility for future events. The browser requests current records to account for any interval during which no messages arrived.
 
-### 4.6.21 SD-21: Retrieve Account and Validator Details
+**Delivery measurement.** When event emission and display occur on different machines, a difference between their clocks can distort the measured delay. A controlled run records the clock source for each timestamp or uses a single observing test harness. The test correlates the receiving event with the stored identifier so that an unrelated alert cannot satisfy the delivery check.
 
-In Figure 4.49, the service returns a presence indicator for validator details and a separate success indicator for account balances.
+### 4.6.5 SD-05: Unified Dashboard Visualization
 
-```mermaid
-sequenceDiagram
-    participant A as Client
-    participant B as QIE API
-    participant C as Access policy
-    participant D as Node manager
-    participant E as Provider
-    A->>B: Request balance or validator details
-    alt Validator resource
-        B->>C: Check bearer session
-        C-->>B: Authorized session or rejection
-        opt Authorized address supplied
-            B->>D: Query validator address
-            D->>E: Read validator record
-            E-->>D: Registry response
-            D-->>B: Presence and details
-        end
-    else Public balance resource
-        B->>D: Query balance for address
-        D->>E: Request account units
-        E-->>D: Amount or unavailable response
-        D-->>B: Balance, denomination, and success
-    end
-    B-->>A: Return resource-specific response
-```
-
-*Figure 4.49: SD-21: Retrieve Account and Validator Details*
-
-The public account route uses an address in the path. The protected validator route uses the `address` query parameter. The client checks the inner result before presenting a balance and inspects the validator presence flag before treating details as evidence of registration.
-
-### 4.6.22 SD-22: Relay a Signed Transaction
-
-A provider may decline a submission after the web service has accepted its format. Figure 4.50 traces the return of that outcome to the client.
+Figure 4.16 shows how the browser initializes the live display and updates it as new transaction and bridge data arrive.
 
 ```mermaid
 sequenceDiagram
-    participant A as Client
-    participant B as Broadcast API
-    participant C as Access policy
-    participant D as Node manager
-    participant E as EVM provider
-    A->>B: Send pre-signed transaction envelope
-    B->>C: Check session
-    C-->>B: Authorization result
-    alt Rejected session or invalid envelope
-        B-->>A: Return access or format error
-    else Eligible signed envelope
-        B->>D: Forward raw transaction
-        D->>E: Submit signed bytes
-        E-->>D: Hash or provider rejection
-        D-->>B: Return provider outcome
-        B-->>A: Return submission response
+    actor A as Analyst
+    participant B as Dashboard
+    participant R as Query API
+    participant E as Event service
+    A->>B: Open live dashboard
+    B->>E: Subscribe to live updates
+    B->>R: Request recent transactions
+    R-->>B: Return entries and risk levels
+    B->>R: Request bridge traffic totals
+    R-->>B: Return chart series
+    B-->>A: Display color-coded feed and charts
+    loop While monitoring
+        E-->>B: Supply transaction or risk update
+        B->>B: Match entry and apply risk color
+        B->>R: Refresh traffic data
+        R-->>B: Return updated series
+        B-->>A: Refresh feed and charts
     end
 ```
 
-*Figure 4.50: SD-22: Relay a Signed Transaction*
+*Figure 4.16: SD-05: Unified Dashboard Visualization*
 
-The protected route forwards the signed payload through `QIENodeManager.broadcast_transaction`. The client inspects the nested result for a submission hash or error. Only a later observation can establish execution. The controlled test uses a provider double so that no transaction is submitted to a network.
+The initial requests establish the visible page and chart window. Event messages can change an individual row before the next aggregate refresh. The sequence represents a refresh cycle and does not imply that every individual event causes a separate chart request. The observer measures when each view reflects the same underlying change.
 
-### 4.6.23 SD-23: Launch an Isolated Monitoring Session
+The console preserves the visible list independently of the current collection. A detail request still reads durable evidence by ID and can therefore reveal a later assessment than the frozen row. Resuming refreshes the list so that the operator can reconcile the two views.
 
-The deployment sequence in Figure 4.51 fixes the database choice before migration and waits for a healthy API before starting the console.
+The API returns aggregates computed over stored records. The timing panel uses valid events observed in the current browser session. A reviewer can therefore retrieve a week of historical activity immediately after login and still have no evidence about the current inference latency.
+
+**Testing presentation delay.** For an observed bridge payment, the reviewer records the time of the committed change, the first visible feed update, and the first chart refresh that includes it. The intervals answer different questions. A fast list update cannot establish the refresh time of an aggregate query. The chart comparison also requires a transaction eligible for the displayed measure.
+
+### 4.6.6 SD-06: Historical Analysis and Auditing
+
+Figure 4.17 shows how a historical query links an alert to the transaction evidence that explains the original decision.
 
 ```mermaid
 sequenceDiagram
-    participant A as Operator
-    participant B as Launcher
-    participant C as Alembic
-    participant D as Flask
-    participant E as Next.js
-    A->>B: Choose runtime flags
-    B->>B: Select runtime and verify isolation
-    alt Identical live and demo database URLs in demo mode
-        B-->>A: Explain rejected configuration
-    else Valid configuration
-        B->>C: Upgrade selected database
-        C-->>B: Migration outcome
-        opt Migration succeeds
-            B->>D: Start API with mode environment
-            loop Until ready or startup fails
-                B->>D: Request health
-                D-->>B: Readiness response
-            end
-            opt Service healthy
-                B->>E: Start console with selected mode
-                E-->>B: Console address
-                B-->>A: Present application address
-            end
-        end
+    actor A as Auditor
+    participant B as History view
+    participant R as Alert API
+    participant D as Database
+    A->>B: Enter alert search criteria
+    B->>R: Submit query
+    R->>D: Select matching retained alerts
+    D-->>R: Return matches and total
+    alt One or more matches
+        R->>D: Obtain movements and trigger context
+        D-->>R: Return original and current evidence
+        R-->>B: Provide events with explanations
+        A->>B: Select a flagged transaction
+        B-->>A: Present reason and historical comparison
+    else No matching alerts
+        R-->>B: Return empty page
+        B-->>A: Show no matching events
     end
 ```
 
-*Figure 4.51: SD-23: Launch an Isolated Monitoring Session*
+*Figure 4.17: SD-06: Historical Analysis and Auditing*
 
-The worker reads its execution mode from the environment supplied to the backend. The console receives the corresponding public mode flag. A healthy backend allows the launcher to start the frontend. The optional browser action has no bearing on the selected database or the ingestion policy.
+The query begins with alert selection. The movement and its detection provide context for each matching record. The ordered messages express the logical lookup. A relational implementation can retrieve the associated records in a joined query. The result remains useful after the live session that received the notification has ended.
+
+For an exact movement query, several reports may be valid results. The service determines the origin of each record and returns the original reason separately from the latest assessment. The console can display an empty page as a completed search because the request itself succeeded.
+
+**Relationship to the original write.** The trigger captured when the alert first qualified is the basis of the audit. An assessor can create a controlled example, change the model result, and then retrieve the same alert from another session. If the display replaces the original explanation with the new one, it has lost the historical context even though the query returns the expected record count.
+
+**Interpreting an empty search.** An offset beyond the last available match can produce an empty page while the total remains positive. The first follow-up is to examine the returned total and repeat the request from the beginning of the result set. A failed request provides no equivalent evidence about the contents of storage.
 
 ## 4.7 Collaboration Diagrams
 
-The collaboration models group messages around the objects that exchange them. Numbers show the order of a representative interaction. Conditional messages apply only when the associated activity permits them. Each model emphasizes ownership of a decision, a resource, or an observable result.
+The collaboration diagrams identify the objects that exchange information for each function. Message numbers indicate the order of interactions in one representative execution. The activity and sequence diagrams describe the alternative outcomes when a participant cannot complete its part.
 
-### 4.7.1 CD-01: Prepare the Node Host
+### 4.7.1 CD-01: Automated Node Orchestration Module
 
-Figure 4.52 identifies the setup manager as the component that decides whether to request a native binary.
+Figure 4.18 assigns deployment decisions to the Python setup manager and chain synchronization to the configured node.
 
 ```mermaid
 flowchart TB
-    A["Operator"]
-    B["Setup manager"]
-    C["Host runtime"]
-    D["Binary source"]
-    A -->|1. select target| B
-    B -->|2. inspect host| C
-    B -->|3. obtain native binary| D
-    B -->|4. verify executable| C
-    B -->|5. report outcome| A
+    O["Validator operator"] -->|1. Run deployment scripts| S["Setup manager"]
+    S -->|2. Check and prepare host| H["Host runtime"]
+    H -->|3. Start configured daemon| N["QIE validator node"]
+    N -->|4. Exchange chain data| Q["QIE peers"]
+    S -->|5. Request verification| M["Node manager"]
+    M -->|6. Read synchronization state| N
+    N -->|7. Report progress| M
+    M -->|8. Return result| S
+    S -->|9. Report deployment outcome| O
 ```
 
-*Figure 4.52: CD-01: Prepare the Node Host*
+*Figure 4.18: CD-01: Automated Node Orchestration Module*
+
+The runtime controls startup, and the node exchanges blocks with peers. The setup manager delegates the interpretation of the status response to the node manager. Messages 6 and 7 can repeat as synchronization progresses. The operator receives the final outcome from the script that initiated the deployment.
 
 The host runtime supplies resource facts and runs the selected binary. The binary source supplies an artifact only for an eligible installation. Neither collaborator determines whether an external monitoring endpoint should be treated as a deployment target.
 
-### 4.7.2 CD-02: Configure and Verify a Node
-
-The runtime prepares local files, while the node manager checks a selected endpoint. Figure 4.53 locates the coordination of both tasks in the setup manager.
-
-```mermaid
-flowchart TB
-    A["Operator"]
-    B["Setup manager"]
-    C["Runtime"]
-    D["Node manager"]
-    E["QIE endpoint"]
-    A -->|1. supply configuration| B
-    B -->|2. prepare and start| C
-    B -->|3. choose verification URL| D
-    D -->|4. request sync evidence| E
-    D -->|5. return status| B
-    B -->|6. present report| A
-```
-
-*Figure 4.53: CD-02: Configure and Verify a Node*
-
 The setup manager translates operator intent into deployment choices. The node manager understands provider responses. This division permits the same health interpretation for a remote check and a local check while keeping endpoint selection explicit.
 
-### 4.7.3 CD-03: Report Service and Feed Health
+**Responsibility for failures.** A missing binary is a host preparation issue. A daemon that starts but cannot discover peers requires investigation of the network settings. A daemon that exchanges blocks while the script reads a different endpoint exposes a verification error. The exchange in Figure 4.18 helps identify the participant whose evidence is needed in each case.
 
-The three measurements requested in Figure 4.54 describe node operation, source availability, and detector readiness.
+### 4.7.2 CD-02: Real-Time Data Ingestion Pipeline
 
-```mermaid
-flowchart TB
-    A["Browser"]
-    B["Status API"]
-    C["Node manager"]
-    D["Worker"]
-    E["Detector"]
-    A -->|1. request public status| B
-    B -->|2. refresh stale telemetry| C
-    B -->|3. read source states| D
-    B -->|4. read model readiness| E
-    B -->|5. return available facts| A
-```
-
-*Figure 4.54: CD-03: Report Service and Feed Health*
-
-The node manager describes the endpoint, the worker describes the observation paths, and the detector reports its readiness. Preserving those separate contributions prevents a successful model load from masking a missing provider response.
-
-### 4.7.4 CD-04: Collect Network Observations
-
-Only the chain loop writes the completed height in Figure 4.55. The pending reader contributes observations independently of that progress decision.
+Figure 4.19 identifies how two network readers share a decoder and a movement store while continuously ingesting QIE transactions.
 
 ```mermaid
 flowchart TB
-    A["Worker"]
-    B["Pending readers"]
-    C["QIE manager"]
-    D["Chain loop"]
-    E["Checkpoint store"]
-    A -->|1. start pending readers| B
-    B -->|2. read pending sources| C
-    A -->|3. schedule chain pass| D
-    D -->|4. load progress| E
-    D -->|5. fetch block evidence| C
-    D -->|6. deliver observations| A
-    D -->|7. save completion| E
+    M["QIE mempool"] -->|1. Return pending data| P["Pending reader"]
+    P -->|2. Supply pending evidence| W["Ingestion worker"]
+    R["QIE RPC"] -->|3. Return block and receipt| B["Block reader"]
+    B -->|4. Supply confirmed evidence| W
+    W -->|5. Decode transaction| D["Decoder"]
+    D -->|6. Return movement keys| W
+    W -->|7. Match earlier observations| T[("Movement store")]
+    W -->|8. Supply reconciled evidence| S["Scoring service"]
 ```
 
-*Figure 4.55: CD-04: Collect Network Observations*
+*Figure 4.19: CD-02: Real-Time Data Ingestion Pipeline*
+
+The numbered example follows a transaction seen first in the mempool and later in a block. Both readers can independently initiate decoding. The worker uses the same identity rules for observations from either source. The first two messages may be absent for a transaction that first becomes visible in a confirmed block.
 
 A successful pending read cannot confirm that the associated block has been processed. Only completion of the height permits the chain loop to advance its marker. Both paths can submit evidence for the same parent without sharing a progress counter.
 
-### 4.7.5 CD-05: Decode Asset Movements
-
-Figure 4.56 identifies the two sources of information required to distinguish an event and interpret its amount.
-
-```mermaid
-flowchart TB
-    A["Worker"]
-    B["Decoder"]
-    C["Receipt data"]
-    D["Token metadata"]
-    A -->|1. submit parent| B
-    B -->|2. read outcome and logs| C
-    B -->|3. resolve contract units| D
-    C -->|4. supply event indexes| B
-    B -->|5. return movement set| A
-```
-
-*Figure 4.56: CD-05: Decode Asset Movements*
-
 Log position disambiguates separate payouts. The contract supplies the unit interpretation. The worker receives a set of movements with individual keys and can reconcile them independently even when the token contract returns incomplete metadata.
-
-### 4.7.6 CD-06: Reconcile and Persist Movements
-
-The worker controls the commit in Figure 4.57. Its collaborators supply the staged assessment and the post-commit actions.
-
-```mermaid
-flowchart TB
-    A["Worker"]
-    B["Database session"]
-    C["Scorer"]
-    D["Asset history"]
-    E["Event service"]
-    A -->|1. match movement| B
-    A -->|2. request assessment| C
-    C -->|3. stage dependent rows| B
-    A -->|4. commit unit of work| B
-    A -->|5. align renamed key| D
-    A -->|6. deliver accepted change| E
-```
-
-*Figure 4.57: CD-06: Reconcile and Persist Movements*
 
 The scorer can stage several dependent objects without issuing an independent commit. The history and event services depend on the caller for the accepted identity. A client can therefore use a received ID for a subsequent exact lookup.
 
-### 4.7.7 CD-07: Extract Asset-Specific Features
+### 4.7.3 CD-03: AI-Powered Anomaly Scoring Engine
 
-Figure 4.58 assigns historical eligibility checks to the extractor responsible for the selected asset.
+Figure 4.20 identifies the participants that turn a transaction’s historical context into a risk score.
 
 ```mermaid
 flowchart TB
-    A["Scorer"]
-    B["Anomaly model"]
-    C["Asset extractor"]
-    D["History"]
-    A -->|1. submit context| B
-    B -->|2. choose asset history| C
-    C -->|3. read eligible sample| D
-    B -->|4. compute vector| C
-    C -->|5. replace current entry| D
-    C -->|6. return evidence| B
+    W["Ingestion worker"] -->|1. Submit transaction| S["Scoring service"]
+    S -->|2. Request comparison| F["Feature extractor"]
+    F -->|3. Select earlier activity| H[("Asset history")]
+    H -->|4. Return reference sample| F
+    F -->|5. Return deviation features| S
+    S -->|6. Evaluate features| M["ML detector"]
+    M -->|7. Return decision| S
+    S -->|8. Stage bounded score and reason| D[("Assessment store")]
+    S -->|9. Supply score| P["Alert policy"]
 ```
 
-*Figure 4.58: CD-07: Extract Asset-Specific Features*
+*Figure 4.20: CD-03: AI-Powered Anomaly Scoring Engine*
+
+The extractor identifies comparable observations, and the detector evaluates the resulting feature vector. The service converts the decision into a score within the proposal’s range before sharing it with the alert policy. A retained explanation connects the numerical result with its historical context.
 
 The model supplies the asset identity and the movement timestamp. The extractor applies those constraints consistently to the rolling sample and exposes the comparison method. Altering the underlying history for one contract must not change the comparison for another contract with the same symbol.
 
-### 4.7.8 CD-08: Score Movements and Recover Missing Results
-
-The watchlist and the statistical detector contribute different forms of evidence to the model in Figure 4.59.
-
-```mermaid
-flowchart TB
-    A["Scorer"]
-    B["Anomaly model"]
-    C["Watchlist"]
-    D["Detector"]
-    E["Repository"]
-    A -->|1. request score| B
-    B -->|2. inspect parties| C
-    B -->|3. request prediction| D
-    D -->|4. return model evidence| B
-    B -->|5. produce bounded result| A
-    A -->|6. stage or recover row| E
-```
-
-*Figure 4.59: CD-08: Score Movements and Recover Missing Results*
-
 The detector evaluates the vector, whereas the watchlist contributes evidence about the parties. The wrapper combines these inputs. The repository supplies previously unscored records to a later pass without requiring an additional chain event.
 
-### 4.7.9 CD-09: Manage Automatic Alerts
+**Independent checks.** A fixed detector response isolates conversion of a decision value into a score. A separate comparison using a fixed model and two controlled histories tests whether the intended reference actually reaches the detector. Both checks are useful because a score within the correct range can still reflect a comparison with the wrong asset.
 
-Figure 4.60 illustrates how the link resolver limits a rescore to the report owned by the detector.
+### 4.7.4 CD-04: Real-Time Alerting Mechanism
 
-```mermaid
-flowchart TB
-    A["Scorer"]
-    B["Link resolver"]
-    C["Session"]
-    D["Event service"]
-    A -->|1. request ownership| B
-    B -->|2. read candidates| C
-    B -->|3. identify eligible report| A
-    A -->|4. stage alert decision| C
-    C -->|5. confirm commit through caller| A
-    A -->|6. publish applicable change| D
-```
-
-*Figure 4.60: CD-09: Manage Automatic Alerts*
-
-The resolver uses stored evidence to determine which report the detector owns. The session retains all reports on the movement. The event service receives the ID of the report whose state changed, allowing the console to update only that investigation.
-
-### 4.7.10 CD-10: Classify Risk Severity
-
-Both the detection tier and the current flag depend on the same classification policy in Figure 4.61.
+Figure 4.21 locates the severity policy, persistence step, and notification service involved in a threshold breach.
 
 ```mermaid
 flowchart TB
-    A["Scorer"]
-    B["Severity policy"]
-    C["Detection"]
-    D["Movement"]
-    A -->|1. classify score| B
-    B -->|2. return tier| A
-    A -->|3. record severity| C
-    A -->|4. check membership| B
-    A -->|5. store current flag| D
+    S["Scoring service"] -->|1. Supply risk score| P["Severity policy"]
+    P -->|2. Return applicable tier| S
+    S -->|3. Stage qualifying event| D[("Alert store")]
+    S -->|4. Return pending changes| W["Ingestion worker"]
+    W -->|5. Commit transaction| D
+    D -->|6. Confirm write| W
+    W -->|7. Dispatch labeled alert| E["Event service"]
+    E -->|8. Notify immediately| A["Security analyst"]
 ```
 
-*Figure 4.61: CD-10: Classify Risk Severity*
+*Figure 4.21: CD-04: Real-Time Alerting Mechanism*
+
+The score comparison determines whether an alert qualifies. The worker owns the write and dispatches the committed result. The event service delivers the label and alert identity to the analyst. If the write fails, messages 7 and 8 do not occur for the rejected change.
 
 The policy object represents the functions in `backend/core/severity.py`. The scorer translates the returned tier into its persistence representation. The detection retains the classification, while the movement flag supports queries that do not require a full evidence record.
 
-### 4.7.11 CD-11: Preserve Assessment Evidence
-
-The message carrying the alert identifier in Figure 4.62 allows the scorer to preserve a link from the detection to its original report.
-
-```mermaid
-flowchart TB
-    A["Scorer"]
-    B["Detection"]
-    C["Alert record"]
-    D["Session"]
-    A -->|1. read earlier evidence| B
-    A -->|2. obtain linked ID| C
-    A -->|3. preserve first trigger| B
-    B -->|4. retain current features| D
-    A -->|5. finish caller session| D
-```
-
-*Figure 4.62: CD-11: Preserve Assessment Evidence*
-
-The durable relationship from an alert to a movement is a database foreign key. The reverse identification of the automatic alert resides in JSON. The application must therefore validate that identifier against the movement before relying on it.
-
-### 4.7.12 CD-12: Review the Movement Feed
-
-The drawer in Figure 4.63 receives a stable identifier even if a recent event changes the position of the selected row.
-
-```mermaid
-flowchart TB
-    A["Reviewer"]
-    B["Console"]
-    C["History API"]
-    D["Event client"]
-    E["Detail drawer"]
-    A -->|1. pause or inspect| B
-    B -->|2. request recent rows| C
-    D -->|3. merge live changes| B
-    B -->|4. supply selected ID| E
-    E -->|5. fetch exact evidence| C
-    E -->|6. present stored result| A
-```
-
-*Figure 4.63: CD-12: Review the Movement Feed*
-
-An incoming event may reorder the live collection. The drawer receives an identity from the selected record and queries the API independently. A delayed response can then be associated with the requested movement without searching the latest visible page.
-
-### 4.7.13 CD-13: Monitor Validator Operations
-
-Figure 4.64 locates the choice between observed voting power and an estimated stake share in the analytics service.
-
-```mermaid
-flowchart TB
-    A["Operator"]
-    B["Console"]
-    C["Status API"]
-    D["Analytics API"]
-    E["Chain provider"]
-    A -->|1. request directory| B
-    B -->|2. read operational status| C
-    B -->|3. request validator rows| D
-    D -->|4. obtain voting power| E
-    D -->|5. return power source| B
-    B -->|6. display available statistics| A
-```
-
-*Figure 4.64: CD-13: Monitor Validator Operations*
-
-The chain provider is the preferred source for voting power. The analytics service can derive a stake share from the registry when needed. The console uses the resulting values while preserving unknown uptime as a missing observation.
-
-### 4.7.14 CD-14: Analyze Traffic and Risk
-
-The division of work in Figure 4.65 allows stored traffic measures and session timing to appear together without sharing a denominator.
-
-```mermaid
-flowchart TB
-    A["Analyst"]
-    B["Analytics view"]
-    C["Flask API"]
-    D["Database"]
-    E["Timing panel"]
-    A -->|1. request measures| B
-    B -->|2. fetch daily data| C
-    C -->|3. group stored records| D
-    C -->|4. return distinct totals| B
-    B -->|5. summarize timed events| E
-    B -->|6. label charts| A
-```
-
-*Figure 4.65: CD-14: Analyze Traffic and Risk*
-
-The server can identify sibling movements and assign bridge attribution across the stored interval. The browser can measure only the events it receives. Combining the charts in one view does not give them a common sample population.
-
-### 4.7.15 CD-15: Investigate Alert History
-
-Figure 4.66 shows which service can inspect both the alert and the associated assessment before identifying the report origin.
-
-```mermaid
-flowchart TB
-    A["Reviewer"]
-    B["Alert view"]
-    C["Alert API"]
-    D["Database"]
-    A -->|1. select criteria| B
-    B -->|2. submit query| C
-    C -->|3. count and page| D
-    D -->|4. supply related evidence| C
-    C -->|5. return origins and reasons| B
-    B -->|6. display comparison| A
-```
-
-*Figure 4.66: CD-15: Investigate Alert History*
-
-The API combines the alert message, movement, and detection to distinguish `automatic`, `manual`, and `unknown` origins. The compatibility fields `reason` and `initial_reason` carry the trigger in an alert response. The latest assessment appears separately in `model_reason`.
-
-### 4.7.16 CD-16: Authenticate a Wallet Session
-
-The signer and the nonce store in Figure 4.67 establish control of the address and freshness of the challenge, respectively.
-
-```mermaid
-flowchart TB
-    A["Console"]
-    B["Wallet"]
-    C["Auth API"]
-    D["Nonce store"]
-    E["Socket service"]
-    A -->|1. request message| C
-    C -->|2. bind nonce| D
-    A -->|3. sign challenge| B
-    A -->|4. submit proof| C
-    C -->|5. consume nonce| D
-    C -->|6. issue session| A
-    A -->|7. join room| E
-```
-
-*Figure 4.67: CD-16: Authenticate a Wallet Session*
-
-The wallet demonstrates control of an address. The nonce store establishes which message the service issued and whether it is still available for verification. The socket service evaluates the resulting token independently before joining the protected room.
-
-### 4.7.17 CD-17: Record a Manual Alert
-
-Figure 4.68 shows the minimal collaboration required to register a manual concern. No request to a detector is necessary.
-
-```mermaid
-flowchart TB
-    A["Reporter"]
-    B["Report API"]
-    C["Database session"]
-    D["Socket service"]
-    E["Webhook"]
-    A -->|1. submit report| B
-    B -->|2. locate parent| C
-    B -->|3. insert independent alert| C
-    C -->|4. return committed ID| B
-    B -->|5. notify subscribers| D
-    B -->|6. notify configured receiver| E
-    B -->|7. acknowledge report| A
-```
-
-*Figure 4.68: CD-17: Record a Manual Alert*
-
-The report API needs storage to establish identity and the notification services to distribute the change. It can accept a concern before the model has assessed the movement. Later scoring must respect the manual origin of the stored message.
-
-### 4.7.18 CD-18: Resolve Selected Alerts
-
-The alert resource in Figure 4.69 consults the access policy before handing a selection to the database.
-
-```mermaid
-flowchart TB
-    A["Operator"]
-    B["Alert API"]
-    C["Access policy"]
-    D["Database"]
-    E["Socket service"]
-    A -->|1. supply selection| B
-    B -->|2. check authority| C
-    B -->|3. locate eligible rows| D
-    B -->|4. commit closures| D
-    B -->|5. announce each ID| E
-    B -->|6. return outcome| A
-```
-
-*Figure 4.69: CD-18: Resolve Selected Alerts*
-
-The console may hide controls for restricted sessions, but the API enforces the permission on every closure request. The event service receives the affected alert IDs. It does not need to recompute the score or reinterpret the movement to remove a closed report.
-
-### 4.7.19 CD-19: Assess Submitted Transactions
-
-Figure 4.70 assigns the interpretation of the requested operation to the submission API and the calculation of risk to the shared scorer.
-
-```mermaid
-flowchart TB
-    A["API client"]
-    B["Submission API"]
-    C["Scoring service"]
-    D["Session"]
-    E["Event callback"]
-    A -->|1. send evidence| B
-    B -->|2. check uniqueness| D
-    B -->|3. request assessment| C
-    C -->|4. stage records| D
-    B -->|5. commit observation| D
-    B -->|6. publish result| E
-    B -->|7. return route outcome| A
-```
-
-*Figure 4.70: CD-19: Assess Submitted Transactions*
-
-The scoring service supplies a result without deciding the HTTP response. The endpoint interprets the result according to the requested operation. This separation accounts for the different responses to missing inference without introducing two severity policies.
-
-### 4.7.20 CD-20: Distribute Committed Events
-
-The callback in Figure 4.71 distributes an accepted change to the dashboard and, when configured, to an external receiver.
-
-```mermaid
-flowchart TB
-    A["Commit callback"]
-    B["Socket manager"]
-    C["Session registry"]
-    D["Console"]
-    E["Webhook receiver"]
-    A -->|1. deliver committed data| B
-    B -->|2. check room eligibility| C
-    B -->|3. emit event| D
-    A -->|4. send optional notification| E
-    D -->|5. renew subscription| B
-```
-
-*Figure 4.71: CD-20: Distribute Committed Events*
+The resolver uses stored evidence to determine which report the detector owns. The session retains all reports on the movement. The event service receives the ID of the report whose state changed, allowing the console to update only that investigation.
 
 A webhook receiver need not participate in a dashboard session. A delayed receiver does not determine whether a browser can inspect a committed alert. The browser merges reports by alert ID, preserving independent messages that share a movement ID.
 
-### 4.7.21 CD-21: Retrieve Account and Validator Details
+### 4.7.5 CD-05: Unified Dashboard Visualization
 
-Figure 4.72 identifies the participant that checks access to a validator lookup and the participant that supplies the requested chain data.
-
-```mermaid
-flowchart TB
-    A["Client"]
-    B["QIE API"]
-    C["Access policy"]
-    D["Node manager"]
-    E["Provider"]
-    A -->|1. specify address| B
-    B -->|2. authorize protected lookup| C
-    B -->|3. select query| D
-    D -->|4. request chain data| E
-    D -->|5. normalize outcome| B
-    B -->|6. return lookup result| A
-```
-
-*Figure 4.72: CD-21: Retrieve Account and Validator Details*
-
-The session identifies the caller who may make the protected request. These identities have different purposes. A signed-in wallet can request information about a validator address without establishing that it owns or controls that validator.
-
-### 4.7.22 CD-22: Relay a Signed Transaction
-
-The client in Figure 4.73 supplies a complete signed payload. The server’s role begins with checking the request envelope.
+Figure 4.22 shows how the dashboard draws the live transaction feed and bridge traffic charts from the application’s query and event services.
 
 ```mermaid
 flowchart TB
-    A["Client"]
-    B["Broadcast API"]
-    C["Access policy"]
-    D["Node manager"]
-    E["EVM provider"]
-    A -->|1. supply envelope| B
-    B -->|2. verify access| C
-    B -->|3. request relay| D
-    D -->|4. forward payload| E
-    D -->|5. report node result| B
-    B -->|6. return status| A
+    A["Security analyst"] -->|1. Open session| B["Dashboard"]
+    B -->|2. Request recent entries| R["Query API"]
+    R -->|3. Return risk levels| F["Transaction feed"]
+    F -->|4. Supply color-coded rows| B
+    B -->|5. Request overall traffic| R
+    R -->|6. Supply time series| C["Chart component"]
+    C -->|7. Draw traffic charts| B
+    E["Event service"] -->|8. Deliver new observations| B
+    B -->|9. Refresh presentation| A
 ```
 
-*Figure 4.73: CD-22: Relay a Signed Transaction*
+*Figure 4.22: CD-05: Unified Dashboard Visualization*
 
-The client supplies the complete signed object. The access policy controls use of the relay, and the provider evaluates the transaction. Neither the scoring model nor the alert service participates in this collaboration.
+The list and chart components represent different populations. The list receives individual risk levels, whereas the chart component receives an aggregate series. An incoming event can update the list and subsequent aggregate refreshes can incorporate the changed observation. The browser presents both within the same dashboard.
 
-### 4.7.23 CD-23: Launch an Isolated Monitoring Session
+An incoming event may reorder the live collection. The drawer receives an identity from the selected record and queries the API independently. A delayed response can then be associated with the requested movement without searching the latest visible page.
 
-Figure 4.74 connects the deployment operator’s mode selection to the database migration and startup of both application services.
+The server can identify sibling movements and assign bridge attribution across the stored interval. The browser can measure only the events it receives. Combining the charts in one view does not give them a common sample population.
+
+**Consistency across views.** The API owns the counting rules. The feed owns the visible order and the risk indicator for each row. The chart component owns the association between dates and graphical values. A mismatch in the chart can be isolated by comparing the underlying transaction identities, the API totals, and the plotted values in that order.
+
+### 4.7.6 CD-06: Historical Analysis and Auditing
+
+Figure 4.23 identifies the participants that preserve the connection between an alert and the evidence presented in a historical audit.
 
 ```mermaid
 flowchart TB
-    A["Operator"]
-    B["Launcher"]
-    C["Alembic"]
-    D["Flask"]
-    E["Next.js"]
-    A -->|1. choose mode| B
-    B -->|2. upgrade selected schema| C
-    B -->|3. start service| D
-    B -->|4. verify health| D
-    B -->|5. start console| E
-    B -->|6. report application URL| A
+    A["Auditor"] -->|1. Specify search criteria| V["History view"]
+    V -->|2. Query past alerts| R["Alert API"]
+    R -->|3. Find matching flags| D[("Alert records")]
+    D -->|4. Return alert and movement IDs| R
+    R -->|5. Request original evidence| T[("Movements and detections")]
+    T -->|6. Return reason and context| R
+    R -->|7. Supply explained results| V
+    V -->|8. Display selected flag and reason| A
 ```
 
-*Figure 4.74: CD-23: Launch an Isolated Monitoring Session*
+*Figure 4.23: CD-06: Historical Analysis and Auditing*
 
-Alembic acts on the database selected for the current mode. Flask uses that same selection for application records. The frontend receives a display mode rather than a database credential. Consequently, a sample badge alone cannot prove that storage is isolated.
+The retained alert identifies the event under review. The movement supplies transaction details, and the detection supplies the recorded trigger context. The response combines the three records so that the auditor can identify both the transfer and the reason it was flagged.
+
+The durable relationship from an alert to a movement is a database foreign key. The reverse identification of the automatic alert resides in JSON. The application must therefore validate that identifier against the movement before relying on it.
+
+The API combines the alert message, movement, and detection to distinguish `automatic`, `manual`, and `unknown` origins. The compatibility fields `reason` and `initial_reason` carry the trigger in an alert response. The latest assessment appears separately in `model_reason`.
+
+**Identifying the reason.** For a parent with two token transfers, a search by hash may identify both movements. Selecting the alert associated with the second transfer directs the query to its specific evidence. A comparison based only on the shared parent could display the correct hash alongside the wrong amount or historical baseline.
 
 ## 4.8 State Transition Diagrams
 
-The state models distinguish changes in the monitored transaction from changes in the monitoring infrastructure. An execution result, a completed review, and a synchronized node describe separate facts. No one of these states implies either of the others.
+The first state model distinguishes transaction execution from the assessment that can trigger an alert. The second follows node preparation and synchronization. An observation can be pending even when the local node is fully synchronized.
 
-### 4.8.1 Transaction and Review Lifecycles
+### 4.8.1 Transaction and Alert Lifecycles
 
-Figure 4.75 separates execution, automated review, and manual reporting. The three regions describe independent state machines associated with a movement. A manual report has a lifecycle only after a user submits it.
+Figure 4.24 separates execution from automatic alerting. The two regions describe distinct aspects of the same movement. The recorded explanation remains available when a later score changes the current assessment.
 
 ```mermaid
 stateDiagram-v2
@@ -3989,41 +1720,35 @@ stateDiagram-v2
         Pending --> Failed : Failure
         Confirmed --> Failed : Corrected outcome
     }
-    state "Automatic review" as Review {
-        [*] --> NoAlert
-        NoAlert --> Open : Score at least 40
-        Open --> Closed : Resolved or below 40
-        Closed --> Closed : Rescore
-    }
-    state "Manual review" as Manual {
-        [*] --> Reported : New report
-        Reported --> Reviewed : Operator closes
+    state "Threshold assessment" as Review {
+        [*] --> Unscored
+        Unscored --> BelowThreshold : Score below 40
+        Unscored --> Flagged : Score at least 40
+        BelowThreshold --> Flagged : First qualifying assessment
+        Flagged --> Flagged : Update qualifying tier
+        Flagged --> Archived : Score falls below 40
+        Archived --> Archived : Retain original reason
     }
 ```
 
-*Figure 4.75: Execution and independent review lifecycles*
+*Figure 4.24: Execution evidence and automatic alert states*
 
-An observation can enter as pending, confirmed, or failed. An explicit later failure can correct an inclusion-based confirmation. A repeated pending entry cannot demote a settled movement. An automatic report can close after a lower assessment or an operator decision. A manual report remains independent of both the execution state and the rescore.
+An observation may arrive as pending, confirmed, or failed. An explicit later failure can correct an inclusion-based confirmation. A stale pending observation cannot demote a settled movement. The automatic alert policy uses a separate decision. A first qualifying assessment opens an alert. If a lower score subsequently closes it, the original reason remains available for a historical query. The label Archived represents this retained, closed record.
 
 A sibling token movement inherits no assumed pending transition from its parent or another payout. The history endpoint uses `status_history` when available and falls back to the current observed state otherwise. A chronological view must therefore distinguish a single recorded confirmation from a complete account of the time spent pending.
 
 ### 4.8.2 Validator Node Lifecycle
 
-Figure 4.76 distinguishes preparation, startup, verification, and runtime observation. A dry run ends before any deployment. A remote verification begins at the endpoint check.
+Figure 4.25 traces deployment through configuration, startup, and synchronization. The full orchestration path reaches its successful terminal state only after a synchronization check succeeds.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Preview : Dry run
-    Preview --> [*]
-    [*] --> Preparing : Self-hosted
+    [*] --> Preparing : Run deployment scripts
     Preparing --> Ready : Configured
     Preparing --> Unsuccessful : Setup error
-    Ready --> [*] : No start requested
     Ready --> Started : Start succeeds
     Ready --> Unsuccessful : Start fails
-    Started --> [*] : No wait
-    Started --> Checking : Wait
-    [*] --> Checking : Remote
+    Started --> Checking : Start synchronization checks
     Checking --> Syncing : Catching up
     Checking --> Synced : Verified
     Checking --> Unknown : No sync evidence
@@ -4035,13 +1760,13 @@ stateDiagram-v2
     Incomplete --> [*]
 ```
 
-*Figure 4.76: Node preparation and synchronization states*
+*Figure 4.25: Node preparation and synchronization states*
 
 Tendermint supplies height and `catching_up`. The EVM fallback reads `eth_blockNumber` and `eth_syncing`. A height without synchronization evidence leads to an unknown state. A bounded wait can finish without verified synchronization. The operator may repeat the check later. The lifecycle ends at operational readiness and makes no assertion about delegated stake or active membership.
 
 ## 4.9 Component Diagram
 
-Figure 4.77 identifies the interfaces between the browser, Flask resources, ingestion worker, intelligence components, relational storage, and optional receiver. The diagram places page-specific components beside the services that supply their information.
+Figure 4.26 identifies the interfaces between the browser, Flask resources, ingestion worker, intelligence components, relational storage, and optional receiver. The diagram places page-specific components beside the services that supply their information.
 
 ```mermaid
 flowchart TB
@@ -4056,24 +1781,26 @@ flowchart TB
     Detail -->|movement ID| API["Flask resources"]
     UI -->|queries| API
     API -->|database session| ORM["SQLAlchemy"]
-    API -->|submission| Score["Shared scorer"]
+    API -->|traffic aggregates| Charts["Bridge charts"]
     CLI["Setup CLI"] --> Node["QIE node manager"]
     Node -->|chain data| Worker["Ingestion worker"]
     Worker --> Score
     Score --> Model["Model and extractor"]
+    Score --> Threshold["Severity policy"]
+    Threshold -->|alert decision| ORM
     Model --> Artifact[("Fitted forest")]
     Score --> ORM
     ORM --> DB[("Application tables")]
     Worker -->|after commit| Callback["Event callbacks"]
-    API -->|after commit| Callback
+    Charts --> UI
     Callback -->|alert| Hook["Webhook"]
     Callback --> Socket["Socket manager"]
     Socket -->|eligible events| Feed
 ```
 
-*Figure 4.77: Runtime components and service interfaces*
+*Figure 4.26: Runtime components and service interfaces*
 
-The browser combines server queries with event-driven refreshes. The transaction drawer retrieves exact evidence, the list controls the visible snapshot, and the inference panel summarizes timed events. All three depend on the application’s interpretation of movement identity. The worker and protected submission routes use the same model and database abstractions.
+The browser combines server queries with event-driven refreshes. The transaction drawer retrieves exact evidence, the list controls the visible snapshot, and the inference panel summarizes timed events. All three depend on the application’s interpretation of movement identity. The worker coordinates model inference and persistence before the event service publishes updates.
 
 **Refresh policy.** In live mode the console refreshes public status and eligible protected data approximately every five seconds. Backend node telemetry is cached for 30 seconds. With background services active, the status broadcaster emits every ten seconds. A browser receiving frequent messages can therefore display a repeated observation until the cache expires.
 
@@ -4097,7 +1824,7 @@ Table 4.8 connects the remaining query resources with the decisions they support
 
 ## 4.10 Deployment Diagram
 
-Figure 4.78 places the application processes, persistent stores, and external interfaces on their respective hosts. It includes both a direct development connection and a proxied deployment.
+Figure 4.27 places the application processes, persistent stores, and external interfaces on their respective hosts. It includes both a direct development connection and a proxied deployment.
 
 ```mermaid
 flowchart TB
@@ -4128,7 +1855,7 @@ flowchart TB
     Worker -->|supplement| Extra["Explorer and Cosmos REST"]
 ```
 
-*Figure 4.78: Application deployment and external connections*
+*Figure 4.27: Application deployment and external connections*
 
 The browser runs on the operator’s device. The application host serves Next.js on port 3001 and Flask with Socket.IO on port 5000. The in-process worker shares detector state and database access with the application. The QIE node may run on the same host or behind a remote endpoint. A database service and an optional webhook receiver have distinct connectivity requirements.
 
@@ -4146,29 +1873,12 @@ Table 4.9 provides the correspondence between each functional requirement, its b
 
 | Function | Requirement | Use Case | Activity | Sequence | Collaboration | Test |
 | --- | --- | --- | --- | --- | --- | --- |
-| Prepare the Node Host | FR-01 | UC-01 | AD-01 | SD-01 | CD-01 | UT-01 |
-| Configure and Verify a Node | FR-02 | UC-02 | AD-02 | SD-02 | CD-02 | UT-02 |
-| Report Service and Feed Health | FR-03 | UC-03 | AD-03 | SD-03 | CD-03 | UT-03 |
-| Collect Network Observations | FR-04 | UC-04 | AD-04 | SD-04 | CD-04 | UT-04 |
-| Decode Asset Movements | FR-05 | UC-05 | AD-05 | SD-05 | CD-05 | UT-05 |
-| Reconcile and Persist Movements | FR-06 | UC-06 | AD-06 | SD-06 | CD-06 | UT-06 |
-| Extract Asset-Specific Features | FR-07 | UC-07 | AD-07 | SD-07 | CD-07 | UT-07 |
-| Score Movements and Recover Missing Results | FR-08 | UC-08 | AD-08 | SD-08 | CD-08 | UT-08 |
-| Manage Automatic Alerts | FR-09 | UC-09 | AD-09 | SD-09 | CD-09 | UT-09 |
-| Classify Risk Severity | FR-10 | UC-10 | AD-10 | SD-10 | CD-10 | UT-10 |
-| Preserve Assessment Evidence | FR-11 | UC-11 | AD-11 | SD-11 | CD-11 | UT-11 |
-| Review the Movement Feed | FR-12 | UC-12 | AD-12 | SD-12 | CD-12 | UT-12 |
-| Monitor Validator Operations | FR-13 | UC-13 | AD-13 | SD-13 | CD-13 | UT-13 |
-| Analyze Traffic and Risk | FR-14 | UC-14 | AD-14 | SD-14 | CD-14 | UT-14 |
-| Investigate Alert History | FR-15 | UC-15 | AD-15 | SD-15 | CD-15 | UT-15 |
-| Authenticate a Wallet Session | FR-16 | UC-16 | AD-16 | SD-16 | CD-16 | UT-16 |
-| Record a Manual Alert | FR-17 | UC-17 | AD-17 | SD-17 | CD-17 | UT-17 |
-| Resolve Selected Alerts | FR-18 | UC-18 | AD-18 | SD-18 | CD-18 | UT-18 |
-| Assess Submitted Transactions | FR-19 | UC-19 | AD-19 | SD-19 | CD-19 | UT-19 |
-| Distribute Committed Events | FR-20 | UC-20 | AD-20 | SD-20 | CD-20 | UT-20 |
-| Retrieve Account and Validator Details | FR-21 | UC-21 | AD-21 | SD-21 | CD-21 | UT-21 |
-| Relay a Signed Transaction | FR-22 | UC-22 | AD-22 | SD-22 | CD-22 | UT-22 |
-| Launch an Isolated Monitoring Session | FR-23 | UC-23 | AD-23 | SD-23 | CD-23 | UT-23 |
+| Automated Node Orchestration Module | FR-01 | UC-01 | AD-01 | SD-01 | CD-01 | UT-01 |
+| Real-Time Data Ingestion Pipeline | FR-02 | UC-02 | AD-02 | SD-02 | CD-02 | UT-02 |
+| AI-Powered Anomaly Scoring Engine | FR-03 | UC-03 | AD-03 | SD-03 | CD-03 | UT-03 |
+| Real-Time Alerting Mechanism | FR-04 | UC-04 | AD-04 | SD-04 | CD-04 | UT-04 |
+| Unified Dashboard Visualization | FR-05 | UC-05 | AD-05 | SD-05 | CD-05 | UT-05 |
+| Historical Analysis and Auditing | FR-06 | UC-06 | AD-06 | SD-06 | CD-06 | UT-06 |
 
 <!-- PAGE BREAK -->
 
@@ -4184,7 +1894,7 @@ The evaluation examines the integrity of stored movements, the behavior of the a
 
 # Chapter 5: Testing
 
-An alert must carry the correct severity, identify the intended movement, preserve the evidence that justified review, reach an eligible recipient after commit, and retain its own resolution state. This chapter evaluates these properties at the function, interface, and system levels.
+The evaluation follows the six proposal functions from node deployment through historical audit. Each function has a use case test. Additional tests examine the decisions, data transformations, and failure conditions that can affect those outcomes. Recorded regression results provide evidence for the specific implementation paths that were exercised.
 
 ## 5.1 SQA Introduction
 
@@ -4192,11 +1902,11 @@ Software quality assurance (SQA) combines prevention, verification, and evaluati
 
 The black box techniques follow equivalence partitioning, boundary value analysis, decision tables, and state transitions. The structural tests examine statements, decisions, and paths in a defined function (International Software Testing Qualifications Board, 2024). The combination addresses a common problem in monitoring software. A response can appear correct even though an additional report was created or a later update erased its original reason.
 
-The highest-priority failures are misidentification of an asset movement, presentation of an unscored record as Low, loss of a report during reconciliation, unauthorized closure, and publication of an uncommitted change. Each can affect an operator’s judgment even when the application remains responsive.
+The highest-priority failures include premature claims of synchronization, gaps in transaction ingestion, missing or misleading risk scores, delayed notifications, stale traffic charts, and loss of the original flagging reason. Each can affect an operator’s judgment even when the application remains responsive.
 
 ## 5.2 Test Case Specifications
 
-The test specification defines the initial data, stimulus, expected response, and independent evidence used to judge a case. Tables of expected outcomes are acceptance specifications. Section 5.8 identifies the executed suites and their results. An individual acceptance case is not counted as executed merely because a related module passed its automated tests.
+The test specification defines the initial data, stimulus, expected response, and independent evidence used to judge a case. Table 5.6 defines the six functional acceptance tests. The other test cases examine supporting algorithms, quality attributes, and integration behavior. Section 5.8 reports the executed regression suites separately. A passing module test alone cannot establish the outcome of an end-to-end acceptance test.
 
 ### 5.2.1 Environment and Test Data
 
@@ -4209,8 +1919,8 @@ Table 5.1 defines the principal fixtures. Each write test uses an isolated datab
 | F-01 | A node double returns different local and remote heights, with optional synchronization flags. | The call record identifies the queried endpoint and the number of attempts. |
 | F-02 | A parent contains a 3 QIE payment and two token transfers with distinct event indexes. | Compare parent count, movement IDs, asset units, and the links from each report. |
 | F-03 | A fixed-score detector returns a selected value, a reason, or no usable result. | Read the movement, detection, report count, and emitted IDs after commit. |
-| F-04 | A signed-in reviewer and an authorized operator have separate test identities. | Compare the response codes and database state before and after each request. |
-| F-05 | A clock-controlled feed provides new rows, repeated IDs, and a delayed receipt. | Compare the frozen snapshot, current collection, and refreshed first page. |
+| F-04 | An alert has an original reason, a later assessment, and a known creation time. | Compare the saved reason with the response to a subsequent historical query. |
+| F-05 | A live dashboard receives entries of known risk, repeated IDs, and a confirmed bridge payment. | Compare the displayed colors, list contents, and plotted values with the independent event inventory. |
 | F-06 | An isolated receiver records notifications and can delay its response. | Compare captured events against committed rows and verify rollback behavior. |
 | F-07 | A saved six-column feature matrix and a versioned forest share the same feature order. | Recompute the confusion matrix directly from predictions and supplied labels. |
 
@@ -4236,8 +1946,8 @@ Table 5.2 groups inputs that should follow the same processing rule. At least on
 | EP-02 | Both primary and fallback pending methods are unsupported. | The source is unavailable. The result cannot establish zero network activity. |
 | EP-03 | The receipt includes valid logs, a removed log, and a duplicated indexed log. | Exactly the distinct valid transfers are eligible for storage. |
 | EP-04 | Token precision is zero, positive, or unavailable. | Zero decimals preserve the integer quantity. Positive precision scales it. Missing precision leaves it unknown. |
-| EP-05 | A manual severity is High, Low, or an unrecognized string. | High creates a report. Low and the unrecognized string fail validation. |
-| EP-06 | A closure request uses no session, an ordinary session, or an authorized session. | The first two requests return 401 and 403. Only the authorized request can change an open report. |
+| EP-05 | A query selects one stored alert, several alerts, or no matching alerts. | Every matching event carries its own original explanation. An empty result contains no unrelated records. |
+| EP-06 | A native QIE transfer is pending, confirmed with bridge attribution, or confirmed without bridge attribution. | Only the attributed, confirmed native transfer contributes to settled bridge volume. |
 | EP-07 | A movement query succeeds with no rows or fails while reading storage. | The console distinguishes an empty result from an unavailable result. |
 | EP-08 | A score is zero, positive, or missing. | A real zero receives a Low detection. A positive result follows the tier policy. A missing score remains unscored. |
 
@@ -4293,42 +2003,27 @@ Table 5.5 tests both accepted transitions and attempted regressions. Each test b
 | ST-02 | A confirmed movement receives stale pending evidence. | It remains confirmed with the same movement ID. |
 | ST-03 | A previously included movement receives an explicit failed outcome. | The state changes to failed. Inclusion alone cannot restore success. |
 | ST-04 | A resolved automatic report receives a new Critical score. | The detection changes, and the report remains resolved. |
-| ST-05 | A manual report is followed by the first real observation of its parent. | The report survives. The provisional status does not create a fictitious pending interval. |
+| ST-05 | A flagged movement receives a later model explanation. | The displayed original trigger remains unchanged and can be distinguished from the latest assessment. |
 | ST-06 | A synchronized node loses the method that supplied its sync flag. | After refresh, the report preserves uncertainty if the remaining evidence establishes only height. |
-| ST-07 | A valid socket session expires before the next broadcast. | The server removes the session before delivering protected telemetry. |
+| ST-07 | A displayed movement changes from Medium to High. | Its risk color and text change on the same row. The chart of distinct parent transactions does not count the update as another transaction. |
 | ST-08 | A block is interrupted after a partial write and then replayed. | Previously accepted identities remain stable. The completed checkpoint advances only after processing. |
 
 ### 5.3.5 Use Case Testing
 
-Table 5.6 supplies one acceptance scenario per use case. Each UT identifier denotes a use case test. The corresponding preconditions and exception contracts appear in Section 3.4. The test actions below provide concrete stimuli and the observations needed to determine a verdict.
+Table 5.6 defines one acceptance scenario for each use case in Section 3.4. The test identifier shares the numeric suffix of the functional requirement. Each row covers every supporting statement for that proposal item. Where a live connection is necessary, a replay can test the logic but cannot establish mainnet performance.
 
 *Table 5.6: Acceptance tests for all functional use cases*
 
 | Test ID | Use Case | Input and Action | Expected Outcome |
 | --- | --- | --- | --- |
-| UT-01 | UC-01 | Preview a local deployment, then emulate a host with one core and a host meeting all three minima. | The preview writes no files. The first host fails the resource check. The second reaches binary preparation. |
-| UT-02 | UC-02 | Provide different heights for loopback and remote clients. Perform a local wait, then a remote check with waiting disabled. | The local result uses loopback. The remote result reflects one probe of the configured gateway. |
-| UT-03 | UC-03 | Return a height without a sync flag, a supported empty pending response, and a failed receipt request. | The height remains visible. Sync is unknown, the pending source is available, and the receipt problem is reported separately. |
-| UT-04 | UC-04 | Delay the block reader and supply a mined EVM object followed by a genuine pending entry in the pool fallback. | The pending reader continues, rejects the mined entry, and forwards the genuine pending object. |
-| UT-05 | UC-05 | Decode one native payment and two distinct valid token logs. Repeat one indexed log and withhold precision for the other. | Three movements remain. The duplicate is suppressed, and the unresolved token has no invented quantity. |
-| UT-06 | UC-06 | Store a token under a bare hash, attach an alert, then supply native value and a late pending observation. | The token keeps its ID and alert. The native movement has a separate ID. The late observation cannot regress the settled state. |
-| UT-07 | UC-07 | Use nine earlier positive amounts, a future amount, a prior version of the same hash, and a different contract with the same symbol. | Only nine amounts contribute to the median. The vector contains six values. |
-| UT-08 | UC-08 | Disable the detector for a new hash and an already scored hash. Restore it and invoke recovery. | The existing score survives, the new row initially has a null score, and recovery assesses that row without duplicating it. |
-| UT-09 | UC-09 | Apply scores of 62, 83, 31, and 90 to one movement with a separate manual report. | The automatic alert changes from High to Critical and closes at 31. It remains closed at 90. The manual report is unchanged. |
-| UT-10 | UC-10 | Supply 39.9, 40, 59.9, 60, 79.9, 80, and an unavailable result through controlled model responses. | The tiers are Low, Medium, Medium, High, High, and Critical. The unavailable result has no tier. |
-| UT-11 | UC-11 | Create a Medium result with one reason, then rescore it as High with a different reason and read the saved detection. | The current fields show High. The initial tier, reason, and linked report ID remain available. |
-| UT-12 | UC-12 | Pause a page, inject a new movement and a changed status for an existing ID, then resume. | The paused rows stay fixed, new arrivals are indicated, and the resumed list contains one current row for the existing ID. |
-| UT-13 | UC-13 | Remove chain power from a fixture with positive total stake and leave one validator uptime unknown. | The API identifies the fallback, stake shares reflect the fixture, and the missing uptime is not displayed as zero. |
-| UT-14 | UC-14 | Use one confirmed bridge parent with 3 QIE and two token payouts, plus an unrelated pending 2 QIE transfer on the same day. | The daily bucket shows two parents, four movements, 5 observed QIE, and 3 confirmed bridge QIE. |
-| UT-15 | UC-15 | Create two reports for one movement and a third for its sibling. Compare a parent-hash search with an exact movement query. | The hash locates all three reports. The exact query returns only the first two, with independent alert IDs. |
-| UT-16 | UC-16 | Issue a challenge and verify the matching signature. Repeat the same verification and inspect the active profile. | The first attempt issues a session. Reuse fails, and the profile reports the original address and permission state. |
-| UT-17 | UC-17 | Submit two High reports with different reasons for an unseen hash and then ingest the first real observation. | Both reports survive on the same movement. The provisional parent contributes no invented execution transition. |
-| UT-18 | UC-18 | Select one open report twice in a batch with a closed ID and a missing ID. Leave another open report on the same movement unselected. | The response counts one closure. The other open report remains open, and the score is unchanged. |
-| UT-19 | UC-19 | Use distinct hashes to compare the two submission routes during a detector outage. Submit the first hash again. | The scoring request returns 200 with no score. Validation returns 503 with a saved movement. The repeated hash returns 409. |
-| UT-20 | UC-20 | Observe one committed alert, one rolled-back write, and one expired subscriber with a delayed test receiver. | The valid subscriber sees the committed alert only. The expired subscriber is removed, and the receiver delay does not undo storage. |
-| UT-21 | UC-21 | Compare a successful zero balance with an unsuccessful query. Request validator details without a session and then with a valid session. | The balance outcomes remain distinct. The protected request requires authentication and returns the provider presence indicator when authorized. |
-| UT-22 | UC-22 | Use a mock provider with a format-valid fixture and a second request containing nonhexadecimal characters. Simulate provider rejection. | Only the format-valid request reaches the mock. The provider failure remains visible, and no confirmed movement is inferred. |
-| UT-23 | UC-23 | Compare a live configuration with a distinct demo URL, an equal URL, and a simulation request without demo mode. | Only the isolated demonstration permits simulation. Matching URLs prevent demonstration startup. A live run ignores the simulator request. |
+| UT-01 | UC-01 | Run the executable Python deployment scripts on a supported clean host configured for QIE. Observe configuration, startup, and synchronization with the network. | The scripts deploy the node and manage synchronization automatically. The local endpoint reports that the node has caught up. A preview or an unverified startup is insufficient. |
+| UT-02 | UC-02 | Observe a defined interval on the QIE mainnet through the mempool and standard RPC interfaces. Compare the continuous record with an independent pending sample and confirmed block inventory. | Both connections supply live data. The record captures pending and confirmed transactions over the interval. Any missing observations or gaps in either source are identified when judging the result. |
+| UT-03 | UC-03 | Use established histories and a complete inventory of ingested transactions. Vary the size of a transfer relative to its baseline and inspect the features and scores for every transaction. | Every ingested transaction has a quantitative assessment based on statistical deviation. Every score lies between 0 and 100, inclusive. A missing score or absent baseline leaves the corresponding check incomplete. |
+| UT-04 | UC-04 | Monitor a connected client while separate transactions produce scores of 39, 40, 59, 60, 79, 80, and 100. Match the decision, emission, and arrival times for each breach. | The client receives immediate alerts labeled Medium at 40 and 59, High at 60 and 79, and Critical at 80 and 100. The score of 39 produces no alert. The timing record covers actual receipt. |
+| UT-05 | UC-05 | Keep the dashboard open while transactions at different risk levels arrive. Confirm an attributed bridge transfer and compare the plots with independently calculated totals. | The feed updates continuously without a manual reload. Each scored entry displays its expected risk color. The graphical charts reflect the change in overall bridge traffic in real time. |
+| UT-06 | UC-06 | Store multiple flagged events, including a tenfold volume increase. Start a new session, query past alerts, and inspect the explanation for each match after a later reassessment. | The database retains the flagged events. The query retrieves the matching alerts. Each displayed reason explains the original flag, including the tenfold increase for the relevant transaction. |
+
+The numerical cutoffs in UT-04 exercise the implemented policy. The proposal establishes the three alert labels and the need for immediate notification. Section 5.5 describes the separate performance measurements. A successful test of the threshold function alone provides no evidence of delivery time or live chart refresh.
 
 ## 5.4 White Box Test Cases
 
@@ -4491,17 +2186,17 @@ The tester stops a run if the agreed resource ceiling is reached or if a committ
 
 ## 5.7 System Testing
 
-System testing follows an investigation across module boundaries. A controlled replay should include the authenticated API, database, background processing path, and browser. Table 5.12 identifies the observation that determines whether each complete workflow satisfies its contract.
+System testing follows the effects of a change across module boundaries. Table 5.12 combines the proposal functions in five scenarios. A controlled replay supplies repeatable transaction evidence. Deployment and live observation also require measurements on the intended host and QIE network.
 
 *Table 5.12: End-to-end system acceptance scenarios*
 
 | Test ID | Integrated Workflow | Required Evidence |
 | --- | --- | --- |
-| SY-01 | Start in demonstration mode, verify the mode badge, sign in, and inspect a seeded record. | The selected database differs from live storage. No live checkpoint advances. The console identifies sample data. |
-| SY-02 | Replay a pending native payment, then its successful receipt with two token logs. Open the movement drawer and analytics. | One parent produces three distinct movements. Only native QIE contributes to the applicable QIE measures. |
-| SY-03 | Open an automatic report, submit a manual concern, change the model result, and resolve only the manual report. | Exact history preserves two report IDs, the original automatic trigger, the updated model reason, and separate resolution states. |
-| SY-04 | Expire the session during a paused feed, renew it, and resume. | The old subscriber receives no protected data. The renewed session retrieves the latest page and preserves movement identity. |
-| SY-05 | Restart after a partial block and replay overlapping explorer data. | The final records match an uninterrupted run by identity, units, execution evidence, and report ownership. |
+| SY-01 | Deploy a node with the Python scripts, verify synchronization, and start both mainnet readers. | The verified node and ingestion endpoint refer to the intended chain. Mempool observations and confirmed blocks arrive during the monitored interval. |
+| SY-02 | Replay a pending native payment, followed by its successful receipt and two token logs. Inspect the scored movements and charts. | Three movements retain their distinct units and risk evidence. The chart counts one parent. Only eligible native QIE contributes to confirmed bridge volume. |
+| SY-03 | Supply transactions with known historical deviations and observe threshold decisions at a connected dashboard. | The qualifying decisions produce immediate notifications with the expected tiers. The feed displays the corresponding risk indicators. The chart totals agree with the input inventory. |
+| SY-04 | Record a flagged transaction, change its assessment, and retrieve the earlier alert in a new session. | The history retains the matching event and its original contextual reason. The analyst can distinguish that reason from the current assessment. |
+| SY-05 | Interrupt a block during processing, restore ingestion, and compare the results with an uninterrupted run. | The recovered observations match by identity, unit, and execution evidence. Every missing assessment is accounted for, and repeated observations do not inflate the bridge charts. |
 
 ## 5.8 Regression Testing
 
@@ -4562,7 +2257,7 @@ The backend requirements file declares the Python environment. The frontend pack
 
 ## 6.2 Node Integration and Data Acquisition
 
-The node integration must support an operator who runs a local client and an analyst who can reach only a remote gateway. It separates deployment choices from protocol interpretation and isolates the collection of time-sensitive pending records from longer block-processing tasks.
+The Python setup manager implements the deployment and synchronization workflow in FR-01. The monitoring worker implements FR-02 through separate readers for time-sensitive pending observations and longer block-processing tasks. A remote gateway also permits development and testing of ingestion independently of a local installation.
 
 ### 6.2.1 Deployment Abstraction
 
@@ -4584,7 +2279,7 @@ A checkpoint records completed progress for each reader. Replaying an interrupte
 
 ## 6.3 Machine Learning Techniques
 
-The analytical pipeline combines an unsupervised detector with application rules that estimate priority. The distinction matters when interpreting a classification error. An unexpected alert may result from a feature, a learned decision, a traffic multiplier, or a watchlist match.
+For FR-03, the analytical pipeline combines an unsupervised detector with application rules that estimate priority. The distinction matters when interpreting a classification error. An unexpected result may arise from a feature, a learned decision, a traffic multiplier, or a watchlist match. The last two adjustments are implementation choices.
 
 ### 6.3.1 Isolation Forest and Feature Representation
 
@@ -4610,7 +2305,7 @@ An explanation should identify the available facts behind a priority. A referenc
 
 ## 6.4 Persistence and Interface Techniques
 
-The persistence design makes an interaction reproducible after the browser disconnects. It uses a transaction boundary to coordinate changes, a stable identifier for later queries, and a distinct event channel for prompt notification.
+The application uses three complementary techniques. A transaction boundary preserves alert evidence for historical queries under FR-06. A separate event channel carries the immediate notifications specified in FR-04. The dashboard in FR-05 combines these events with queries for current transactions and bridge traffic.
 
 ### 6.4.1 Transaction Management and Migration
 
@@ -4626,7 +2321,7 @@ The client uses ordinary HTTP requests to reconstruct authoritative state and So
 
 ### 6.4.3 Console and Visualization
 
-The React components maintain the active view, selected record, display preferences, and current connection state. A separate transaction drawer requests evidence on demand. This avoids sending the full feature document for every row merely to populate a scrolling list. It also makes the time of the selected detail request explicit.
+The React components maintain the active view, selected record, display preferences, and connection state. Each scored entry uses a color and text to convey its risk level. A separate transaction drawer requests evidence on demand, which avoids sending the full feature document for every row in a scrolling list.
 
 The charts distinguish counts from quantities. The traffic series counts parent transactions. The movement list retains individual payments. Native bridge totals apply a confirmation and attribution rule. Token amounts retain their own symbols and contract context. A graph of weekly transfer volume cannot establish total value locked without a separate balance measurement.
 
@@ -4663,28 +2358,30 @@ This chapter assesses the project against its original objectives. It identifies
 
 # Chapter 7: Summary and Conclusion
 
-The central question of this project is whether a validator can follow an unusual transfer from its first available observation to a documented review decision. The implementation answers that question through linked evidence. The strength of the answer depends on provider visibility, asset identification, and the scope of the tests.
+The project examines whether a QIE validator can follow an unusual transfer from its first available observation to the evidence behind a historical alert. The answer depends on successful deployment, source visibility, statistical context, and the ability to retrieve the original explanation.
 
 ## 7.1 Summary of the Project
 
-ValiGuard AI integrates node orchestration, network observation, anomaly assessment, and alert investigation for QIE Network V3. Its data model assigns a stable identity to each movement. A reviewer can inspect the parent transaction while retaining the parties, unit, execution state, and assessment of a particular payout.
+ValiGuard AI combines automated QIE validator deployment and synchronization with continuous observation of mainnet transactions. The Python scripts prepare the node, and separate readers collect pending and confirmed transactions. A stable movement identity allows the system to interpret several payments within one parent transaction.
 
-The monitoring service reconciles evidence as it arrives. A movement can be pending, confirmed, or failed and may temporarily lack a score. The system can update a successful assessment when richer information arrives. An automatic report retains its first qualifying trigger, and a manual report preserves an independent account of the concern.
+The scoring engine compares movement characteristics with historical activity and maps the result to a scale of 0 to 100. A threshold breach initiates the notification process. The applicable label is Critical, High, or Medium. The current assessment can change when richer evidence arrives, while the original trigger remains available for review.
 
-The console brings these records together with source health and validator statistics. An operator can check the availability of a pending feed, pause the visible list, inspect the evidence for a movement, and determine which reports remain open. The same identity is available for later retrieval after a browser disconnects.
+The dashboard combines the color-coded transaction feed with bridge traffic charts. A reviewer can query stored alerts and examine the reason for each flag after the live session ends. The combination allows a reviewer to compare a specific transfer with activity across the monitored interval.
 
 ## 7.2 Assessment of Objectives
 
-Table 7.1 compares the four objectives from Chapter 1 with the evidence available at the end of the evaluation. An implemented mechanism and a demonstrated field outcome answer different questions, so each row also identifies the remaining verification work.
+Table 7.1 compares the six objectives in Section 1.4 with the available evidence. The observations distinguish what the implementation supports from what remains to be verified in an operational deployment.
 
 *Table 7.1: Objective assessment and remaining evidence*
 
 | Objective | Evidence Available | Conclusion and Remaining Work |
 | --- | --- | --- |
-| Observe eligible QIE bridge activity | Separate pending readers, block and receipt processing, replay tests, and source health reporting support reconciliation. | The observation mechanism is implemented. A complete independent inventory for a fixed mainnet interval is still needed to measure coverage. |
-| Estimate risk within the target time | The saved forest reproduced the reference confusion matrix. Each of the 100 local detector probes completed below 100 ms. | The limited detector experiment met its timing target. Full live inference, alert delivery, and performance under congestion remain unverified. |
-| Support a unified investigation | The console and API connect movement details, source health, analytics, alerts, and resolution outcomes through stable identifiers. | Automated checks support the tested transformations and review rules. A supervised user study is needed to measure investigation time and interpretation errors. |
-| Automate setup and verification | The CLI supports explicit target selection, preview, resource validation, and bounded synchronization checks. | Deployment logic is present. A matrix of clean host installations and observed synchronization outcomes would establish operational portability. |
+| FR-01 Automated Node Orchestration Module | The Python scripts support host checks, configuration, startup, and bounded verification of synchronization. | A full deployment on a clean host with recorded synchronization evidence is needed to establish the complete outcome. |
+| FR-02 Real-Time Data Ingestion Pipeline | The worker uses independent pending and block readers, receipt processing, and replay controls. | Continuous coverage of both mainnet sources requires a comparison with independent observations over the same interval. |
+| FR-03 AI-Powered Anomaly Scoring Engine | The model reproduced the saved confusion matrix. The implementation bounds scores and retains historical features. | The evaluation does not establish a baseline-supported score for every live transaction. Missing scores, sparse history, and multiple transfers per parent require separate accounting. |
+| FR-04 Real-Time Alerting Mechanism | The severity policy distinguishes all three alert tiers. The event path publishes committed alerts. | Immediate receipt at the client requires a measured delivery trace. The 100 local detector probes measure only the detector. |
+| FR-05 Unified Dashboard Visualization | The console provides a live feed with risk indicators and charts that distinguish transaction counts from bridge quantities. | A browser test with controlled live changes is needed to verify the colors and the update delay of both views. |
+| FR-06 Historical Analysis and Auditing | Stored alerts link to movement records and retain the original trigger separately from the current assessment. | An audit sample can establish whether each flag retains enough context for a reviewer to explain the decision. Legacy records can lack original evidence. |
 
 ## 7.3 Interpretation of Results
 
@@ -4704,9 +2401,9 @@ The evaluation uses calibrated synthetic anomalies and a particular selection of
 
 ## 7.5 Conclusion
 
-The project demonstrates that an off-chain monitoring application can preserve a traceable link between an observed QIE movement, an explanation of its assessed priority, and an independent review decision. The strongest evidence concerns movement identity, state reconciliation, deterministic severity rules, and reproduction of the saved detector evaluation.
+The implementation connects a QIE movement with its assessed priority and the historical reason for a flag. The strongest evidence concerns movement identity, state reconciliation, deterministic severity rules, and reproduction of the saved detector evaluation.
 
-The practical contribution is the ability to answer a specific investigation question. An operator can identify the payment that generated a report, examine the evidence available at that time, compare the current assessment, and close only the selected report. Establishing complete field coverage or a reduction in actual losses would require further evidence beyond this implementation and its controlled evaluation.
+A reviewer can identify the payment that generated an alert, examine the evidence available at that time, and compare the current assessment. The remaining evaluation concerns end-to-end deployment, continuous observation, scoring coverage, notification timing, live visualization, and the completeness of stored explanations. The controlled results alone cannot establish a reduction in actual losses.
 
 <!-- PAGE BREAK -->
 
@@ -4716,13 +2413,15 @@ The practical contribution is the ability to answer a specific investigation que
 
 **Chapter Overview**
 
-This manual guides operators, reviewers, and evaluators through installation, mode selection, sign-in, investigation, and recovery. It explains how to confirm that the intended data source is active before interpreting an alert or changing its review state.
+This chapter explains how to install ValiGuard AI, verify its data source, and sign in. The illustrated procedures follow a transaction from the network overview to its risk assessment and alert history. They also cover session permissions, troubleshooting, and support.
 
 <!-- PAGE BREAK -->
 
 # Chapter 8: User Manual
 
-Start by identifying whether the session is intended for demonstration or live monitoring. The distinction affects the database, the source of the visible activity, and the meaning of an apparent resolution. During an investigation, preserve the movement and alert identifiers before changing filters or closing a report.
+Sections 8.1 through 8.3 cover access, installation, node configuration, and startup. Sections 8.4 through 8.8 illustrate the user interface, including wallet sign-in, navigation, transaction review, alert resolution, and recovery. Table 2.3 defines the six functional requirements.
+
+The screenshots show the ValiGuard AI console in local test sessions. The wallet provider controls the account selection and signature prompts, which vary by browser and extension. Views labeled **Demo data** use the built-in examples. Views labeled **Live mode** use an isolated application service with synthetic transfers, temporary wallets, and no connection to the QIE mainnet. Amounts, scores, and timings illustrate how to read the screens. They provide no evidence of mainnet activity or production performance.
 
 ## 8.1 Access and Preparation
 
@@ -4793,7 +2492,7 @@ Table 8.2 lists the settings that affect data provenance and access. The values 
 
 The default development policy may allow any authenticated wallet to resolve alerts when the list is empty. To evaluate a read-only session, configure an explicit operator list or enable strict mode, restart the backend, and verify the permission shown in Profile. Keep private settings out of browser-exposed variables and support messages.
 
-### 8.2.3 Preview or Verify the Node Target
+### 8.2.3 Deploy and Synchronize the Node
 
 Use the following preview to inspect the target chosen for the current platform. A dry run does not start the node or establish synchronization.
 
@@ -4814,7 +2513,13 @@ For a self-hosted installation, identify the correct `local`, `docker`, or `wsl`
 .\venv\Scripts\python.exe backend\qie_setup_manager.py setup --target docker --no-start
 ```
 
-On a prepared Linux host, use the native Python path and select `local`. Supply the approved genesis source through configuration or the `--genesis-url` option when required. WSL startup expects existing initialized files. Omit `--no-start` when startup is intended. Omit `--no-wait-sync` to request the bounded synchronization wait. Confirm that a self-hosted check addresses the local node. A complete setup report alone does not establish validator registration.
+For the full deployment on a supported Linux host, activate the project’s Python environment and select `local`. Confirm the moniker, chain ID, node home, peers, and ports. Supply the approved genesis source through configuration or the `--genesis-url` option when required. Run the setup command from the project root with startup and synchronization checks enabled.
+
+```bash
+python backend/qie_setup_manager.py setup --target local
+```
+
+Read the reported local endpoint, height, and synchronization result. If the daemon is still catching up when the wait expires, check its progress again before recording completion. The WSL path expects existing initialized files. Preview, preparation without startup, and remote verification each cover only part of the full deployment procedure. A synchronized node does not by itself establish validator registration.
 
 ## 8.3 Starting and Stopping the Application
 
@@ -4829,6 +2534,13 @@ For a practice session, start the demonstration environment from the repository 
 ```
 
 Open `http://127.0.0.1:3001` and confirm the **Demo data** indicator. The console uses sample activity. The live worker and checkpoint writes are disabled. Some demonstration interactions update the sample view locally. They do not establish that a live database record changed.
+
+After signing in as described in Section 8.4, open **Overview**. In Figure 8.1, the **Demo data** label beside the wallet and the **Demo feed** indicator above the status panel identify the source of the readings.
+
+![Desktop dashboard with demo indicators, feed status, summary metrics, a seven-day traffic chart, and counts by risk level.](screenshots/figure-8-01-demo-overview.png)\
+*Figure 8.1: Network overview in demonstration mode*
+
+Read the status panel before interpreting the charts. Each source displays **Demo** in this session. The traffic chart covers seven days, while the risk panel counts movements scored today. The two totals therefore answer different questions.
 
 To exercise the optional HTTP simulator, stop the current run and use both demo flags.
 
@@ -4848,7 +2560,21 @@ Stop the demonstration session before starting live monitoring. Confirm the inte
 
 The launcher normally opens the browser. To open it manually, add `--no-browser` and visit `http://127.0.0.1:3001`. Confirm the **Live mode** label. The service health resource is `http://127.0.0.1:5000/health`. The backend root supplies service information. Use port 3001 for the console.
 
-Check the node height and synchronization status. Inspect the status of each enabled feed and the model. A live-mode badge establishes the selected application mode. It cannot confirm that every provider method is available. A new installation without a checkpoint begins with current observations, so historical charts may be incomplete.
+Check the node height and synchronization status. Inspect the status of each enabled feed and the model. A live-mode badge establishes the selected application mode. It cannot confirm that every provider method is available. A new installation without a checkpoint begins with current observations, so historical charts may be incomplete. For live mainnet observation, verify both the mempool connection and the standard RPC reader. Compare a pending entry with its later block evidence when available. If the pending source is unavailable, a stream of confirmed transactions alone cannot demonstrate full ingestion coverage.
+
+Figure 8.2 shows the initial screen when the application service is reachable but the local test instance has no connection to a QIE node.
+
+![Signed-out overview with Connect wallet, an offline QIE RPC connection, a loaded model, and protected values shown as dashes.](screenshots/figure-8-02-signed-out-overview.png)\
+*Figure 8.2: Live-mode overview before wallet sign-in*
+
+The **AI model** indicator reads **Loaded**, while **QIE RPC** reads **Offline**. Check each source separately. A dash in a protected field means that the console has no value to display. Do not record it as zero.
+
+To examine the chart before signing in, select **Preview sample history** under **Network traffic**. Figure 8.3 identifies the preview by its **Sample history** label.
+
+![Network traffic panel displaying a seven-day sample and the Close sample control.](screenshots/figure-8-03-sample-history.png)\
+*Figure 8.3: Sample transaction history available before sign-in*
+
+Use **Close sample** to return to the initial view. The preview does not authenticate the user or retrieve protected transaction records.
 
 ### 8.3.3 Shutdown and Restart
 
@@ -4868,11 +2594,25 @@ The console requests a wallet address and a signature over a service challenge. 
 
 An injected wallet takes precedence when present. In an explicitly enabled demo environment without an injected wallet, the console can use its demonstration signer. A sample balance and demo session describe the demonstration only.
 
+In **Profile**, compare the wallet address with the account selected at sign-in. Figure 8.4 shows the permissions available to the demonstration operator.
+
+![Session details listing a demonstration wallet, Demo session, and Alert Resolution Enabled.](screenshots/figure-8-04-demo-profile.png)\
+*Figure 8.4: Profile with alert resolution enabled in a demo session*
+
+The copy control beside **Connected Wallet** provides the full address. The **Demo session** label identifies the scope of the permission to resolve sample alerts.
+
+Figure 8.5 shows a second session in which the wallet passed authentication and the service granted read-only access.
+
+![Profile showing Authenticated and Read-Only for a temporary test wallet.](screenshots/figure-8-05-read-only-profile.png)\
+*Figure 8.5: Authenticated profile with read-only access*
+
+This reviewer can inspect protected records. If an alert requires closure, provide its identifier to an authorized operator. The balance message beneath the wallet reflects the availability of a separate balance lookup.
+
 A session normally expires after 24 hours. If the stored session remains valid for the selected address, the console can reuse it. Otherwise, it requests a new proof. To disconnect, select the connected wallet control and verify that Profile reports a signed-out state. Disconnecting clears the local wallet context and stored token. It does not modify on-chain account data.
 
 ## 8.5 Console Navigation
 
-The sidebar provides the views in Table 8.3. Begin with the operational overview before interpreting a quiet list or a sudden change in alert volume.
+Table 8.3 lists the seven views in the console. Start with **Overview** to check the monitoring sources, then choose the view that answers the current review question. The separate **Contact support** page is described in Section 8.8.
 
 *Table 8.3: Console views and the questions they answer*
 
@@ -4880,13 +2620,52 @@ The sidebar provides the views in Table 8.3. Begin with the operational overview
 | --- | --- | --- |
 | Overview | Is the monitoring path healthy? | Compare node readiness, feed status, model availability, summary metrics, network traffic (daily counts, observed native QIE, and confirmed bridge QIE), risk severity distribution, recent movements, and unresolved findings. |
 | Transactions | Which movement needs attention? | Check the amount, asset, observed state, risk tier, and selected movement details. |
-| Analytics | How has observed activity changed? | Compare 24h average anomaly score, WebSocket delivery, peak throughput, live inference latency, 7-day daily transaction counts, settled bridge liquidity, saved evaluation metrics, and verified bridge routes. |
+| Analytics | How has observed activity changed? | Compare the 24-hour average anomaly score, WebSocket delivery time, peak throughput, model inference time, daily transaction counts, settled bridge liquidity, and verified routes. |
 | Validators | Which validator evidence is available? | Read recorded stake, voting power, activity, and available uptime. |
 | QIE news | What background material is available? | Open a built-in article. Its content is explanatory and does not establish the current network state. |
-| Alerts | Which reports remain open, and why? | Compare creation dates, reason headings (`Original trigger` vs. `Alert reason`; exact `alert_origin` in API output), latest assessments, and resolution states. |
+| Alerts | Which reports remain open, and why? | Compare creation dates, original triggers, current assessments, and review states. Check the `alert_origin` field in the API response when the source of a report matters. |
 | Profile | What can this session do? | Confirm the current wallet, authentication status, and operator permission. |
 
-At desktop widths, select **Collapse sidebar** to display the compact rail and **Expand sidebar** to restore the labels. Use the theme control to change the display. On narrow screens, open the menu and select a destination. The drawer also closes when the user selects the backdrop or presses Escape. Preference restoration depends on browser storage availability.
+### 8.5.1 Overview and Monitoring Shortcuts
+
+Scroll below the charts in **Overview** to reach the three panels in Figure 8.6. Each panel links to a more detailed view.
+
+![Lower dashboard with Inspect and Resolve on open alerts, validator voting power bars, and recent transaction rows.](screenshots/figure-8-06-overview-shortcuts.png)\
+*Figure 8.6: Security alerts, validator voting power, and recent transactions*
+
+Select **Inspect** beside an alert to open that report. Use **View validators** for the complete validator list or **Full Feed** for transaction history. The **Pause feed** control applies to the displayed list.
+
+### 8.5.2 Desktop and Mobile Navigation
+
+Select **Collapse sidebar** to leave more room for the charts. Figure 8.7 shows the compact layout with **Dark mode** enabled and **Bridge QIE** selected.
+
+![Dark desktop overview with an icon sidebar and Bridge QIE selected in the traffic chart.](screenshots/figure-8-07-compact-navigation.png)\
+*Figure 8.7: Collapsed desktop sidebar and bridge traffic in dark mode*
+
+Use **Expand sidebar** to restore the view names. The theme switch changes the appearance of the console. The browser can restore display preferences when local storage is available.
+
+On a narrow screen, select **Open navigation** in the upper left corner. Figure 8.8 shows the menu over the current view.
+
+![Open mobile navigation panel with the seven console views, theme switch, and support link.](screenshots/figure-8-08-mobile-navigation.png)\
+*Figure 8.8: Navigation menu on a narrow screen*
+
+Select a destination to close the menu and open that view. To keep the current view, select the shaded area beside the menu or press Escape.
+
+### 8.5.3 QIE News and Article Reader
+
+Open **QIE news** to consult the explanatory articles listed in Figure 8.9. The topic and short description help the reader choose an article.
+
+![Four article links covering node protocol, transaction anomaly scoring, validator voting power, and verified bridge routes.](screenshots/figure-8-09-qie-news.png)\
+*Figure 8.9: QIE news article list*
+
+For example, select **Transaction anomaly scoring** for background on the factors that influence a risk assessment. Consult **Transaction details** for the evidence associated with a specific movement.
+
+The selected article opens over the list, as shown in Figure 8.10.
+
+![Article dialog describing the role of volume, timing, and cross-chain routing in the anomaly score.](screenshots/figure-8-10-article-reader.png)\
+*Figure 8.10: Transaction anomaly scoring article in the reader*
+
+Select **Close article** in the upper right corner or press Escape to return to the list. These articles describe the monitoring process and contain no current validator or transaction readings.
 
 ## 8.6 Investigating a Movement
 
@@ -4894,23 +2673,58 @@ Use the transaction list to select the payment of interest. The parent hash is u
 
 ### 8.6.1 Pause and Inspect the Feed
 
-1. Open **Transactions** and locate the row by its time, parties, amount, and asset. The live view loads 15 records per page.
+1. Open **Transactions** and locate the row by its time, parties, amount, and asset. The live view displays up to 15 records per page. Read the risk label alongside its color. Watch for new arrivals and changes to existing entries.
 2. Select **Pause feed** if incoming rows make selection difficult. The list remains fixed while the application counts new arrivals.
 3. Select the movement and wait for **Transaction details**. If the request fails, use **Retry**. A failed lookup does not establish that the movement disappeared.
 4. Inspect the observed execution history, source, destination, amount, and unit. Use the copy control if the parent hash is needed for an independent lookup.
 5. Inspect the risk evidence and select **Inspect alerts** to open reports for that movement. Record the relevant alert IDs before changing the search.
 6. Return to the list and select **Resume feed**. The console refreshes the first page to include recent activity.
 
+If a movement has left the first page, use the arrows or page numbers below the table. Figure 8.11 shows the last four records in a test history of 19 transfers.
+
+![Second page of transaction history with four pending transfers and numbered page controls.](screenshots/figure-8-11-transaction-history.png)\
+*Figure 8.11: Transaction history and page controls*
+
+Compare **Status** with **Risk**. Each listed transfer is pending, even though the risk assessment is already available. Use the hash beside the row to distinguish entries with similar amounts.
+
+For a practice investigation, return to the demo session and select **Pause feed**. In Figure 8.12, locate the pending **Cross-Chain Bridge** entry for 1,420 QIE.
+
+![Paused demo feed with the age at pause, a new arrival count, and a pending high-risk transfer of 1,420 QIE.](screenshots/figure-8-12-paused-feed.png)\
+*Figure 8.12: Paused transaction feed and arrival count*
+
+The **Age at pause** column records the age when the list stopped updating. The arrival counter beside **Resume feed** shows how many new transactions have arrived since then. The selected entry remains available for inspection.
+
+On a phone, the console presents each row as a card. Figure 8.13 shows the same 1,420 QIE example in the second card.
+
+![Mobile transaction cards with hashes, risk labels, execution states, amounts, and abbreviated addresses.](screenshots/figure-8-13-mobile-transactions.png)\
+*Figure 8.13: Transaction history on a narrow screen*
+
+Use the hash and both addresses to confirm the selected transfer. Tap the entry to inspect the details. The small copy controls allow the reviewer to retain individual identifiers.
+
+Open the 1,420 QIE entry. Figure 8.14 shows the **Transaction details** drawer for the sample transfer from Ethereum to QIE.
+
+![Transaction drawer with a High sample score of 74.5, pending execution, an Ethereum source, and a QIE destination.](screenshots/figure-8-14-transaction-details.png)\
+*Figure 8.14: Transaction details for the sample bridge transfer*
+
+The sample score is 74.5 out of 100. The explanation identifies a burst of sender activity. The underlying measurements are unavailable in this example, so the reviewer cannot independently verify the stated multiple from these fields.
+
+Select **Inspect alerts** at the bottom of the drawer. In Figure 8.15, the console has carried the sample transaction hash into the filter and returned a High alert.
+
+![Alerts view with a prefilled transaction hash and one active High alert about sender activity.](screenshots/figure-8-15-related-alerts.png)\
+*Figure 8.15: Alert history opened from the transaction drawer*
+
+Compare the displayed hash, sender, recipient, and original trigger with the movement just examined. Select **View transaction** to reopen the supporting details. Use **Reset** before searching for an unrelated report.
+
 ### 8.6.2 Interpret Risk Evidence
 
-Table 8.4 translates the score into review priorities. A score is independent of execution status. Even a confirmed transaction may require investigation, and a failed transfer may retain an earlier report.
+Table 8.4 relates the displayed risk level to the implemented score ranges. Only Medium, High, and Critical are alert tiers. An unscored transaction has no numerical result. Execution status is independent of risk, so a confirmed transaction may still require investigation.
 
 *Table 8.4: Risk labels and appropriate review actions*
 
 | Display | Score | Interpretation and Action |
 | --- | --- | --- |
 | Unscored | No value | Check model readiness and revisit the movement after recovery. |
-| Normal or Low | Below 40 | A scored record exists. Check for an independent manual report if there is an external concern. |
+| Normal or Low | 0 to below 40 | The score is below the automatic alert threshold. |
 | Medium | At least 40 and below 60 | Examine the trigger and compare the transfer with its asset history. |
 | High | At least 60 and below 80 | Review the sender, route, amount, and available execution evidence promptly. |
 | Critical | 80 through 100 | Prioritize investigation and follow the organization’s incident review procedure. |
@@ -4919,27 +2733,99 @@ Read **Historical reference** together with its sample size and calculation meth
 
 Review the five-minute sender activity, model time in UTC, wallet watchlist, traffic sensitivity, and model version when available. A field marked **Not recorded** supplies no positive or negative evidence. If an **Original alert trigger** differs from the current explanation, preserve both in the investigation record.
 
+Figure 8.16 shows a separate 1,420 QIE test transfer from QIE to QIE. Its amount matches the earlier demonstration, but its route, hash, and recorded evidence identify a different movement.
+
+![Transaction drawer with a Critical score of 80, a historical reference of 11.45 QIE, and a comparison of 124.02 times the reference.](screenshots/figure-8-16-risk-evidence.png)\
+*Figure 8.16: Risk evidence for a locally scored test transfer*
+
+For the 12 earlier transfers of this asset with positive amounts, the 95th percentile was 11.45 QIE. The new amount is approximately 124 times that reference. The score of 80 places the transfer in the Critical tier. This result warrants review and does not establish fraud.
+
 ### 8.6.3 Interpret Traffic and Validator Measures
 
-Open **Overview** to inspect **Network traffic** (switching between **Transactions**, **Network QIE** observed native volume, and **Bridge QIE** confirmed bridge volume) and **Risk distribution** for daily severity counts. Open **Analytics** to review **Daily transactions · Last 7 days** (distinct parent counts), **Settled bridge liquidity** (confirmed QIE across verified routes), **Bridge routes** (observed QIE and settled QIE per route), and **Live model latency**. Compare the daily counts with the movement list for the same interval, as a single parent may explain multiple rows. Copy a contract address from **Bridge routes** only when the route supplies a valid registered EVM address.
+In **Overview**, use **Network traffic** to compare transaction counts with transferred amounts. The **Transactions** tab counts distinct parent transactions per UTC day. A single parent can account for several entries in the movement list. Use the same date range when comparing the two views.
 
-Review the timing sample count before drawing conclusions about performance. A newly connected browser may have few eligible events. Demo mode provides no live measurement. Open **Validators** to inspect listed validator activity and available uptime. If the source of a voting-power figure matters, consult the protected validator statistics response and record whether the value came from the chain or the stake-share fallback.
+Select **Network QIE** to measure observed native volume. In Figure 8.17, the total above the chart is expressed in QIE.
+
+![Network QIE tab showing a seven-day sample total of 267,800 QIE and a line chart of daily volume.](screenshots/figure-8-17-network-volume.png)\
+*Figure 8.17: Observed native QIE volume over seven days*
+
+The example totals 267,800 QIE across seven days. Select **Bridge QIE** to restrict the chart to confirmed QIE on verified bridge and inter-blockchain communication routes, as illustrated in Figure 8.7. The vertical scale changes with the selected measure.
+
+Open **Analytics** to compare the 24-hour average anomaly score with delivery time, peak throughput, and the daily transaction counts shown in Figure 8.18.
+
+![Analytics view with an average anomaly score, delivery and throughput indicators, an empty inference panel, and seven daily bars.](screenshots/figure-8-18-network-analytics.png)\
+*Figure 8.18: Network analytics and daily transaction counts*
+
+The **ML inference** panel reports **No samples** in demonstration mode. An unavailable throughput value or a missing delivery estimate cannot establish that traffic stopped. Check the active source and the session connection before interpreting either field.
+
+When the browser receives scored events, the **ML inference** panel displays session measurements. Figure 8.19 shows a local run with 13 eligible events.
+
+![Inference panel with the latest, average, 95th percentile, and maximum times and zero target violations across 13 scored events.](screenshots/figure-8-19-inference-timing.png)\
+*Figure 8.19: Model inference measurements from a local test session*
+
+The panel retains up to 100 recent measurements and compares each with a target of less than 100 milliseconds. The example records zero violations among 13 events. This measure covers model inference. WebSocket delivery and the time a reviewer takes to open an alert are separate intervals.
+
+Scroll down in **Analytics** to compare **Settled bridge liquidity** with **Bridge routes**. Figure 8.20 shows four verified routes in the demonstration.
+
+![Liquidity chart and bridge route list for Ethereum, BSC, Polygon, and Avalanche with settled and observed QIE amounts.](screenshots/figure-8-20-bridge-routes.png)\
+*Figure 8.20: Settled bridge liquidity and route details*
+
+Identify the route associated with a bar and locate the same route in the list below. Compare the confirmed amount with the observed amount. A difference requires an examination of the underlying movements. Copy a contract address only when the route supplies a valid registered EVM address.
+
+Open **Validators** to review stake, voting power, uptime, transaction counts, and alerts for each listed validator. If the source of a voting power figure matters, consult the protected validator statistics response and record whether the value came from the chain or from the stake-share fallback.
+
+Figure 8.21 shows how the console separates participation from availability. The summary identifies five active nodes and one standby node in the demonstration.
+
+![Six demonstration validator cards with five online nodes and one offline standby node.](screenshots/figure-8-21-validators.png)\
+*Figure 8.21: Validator participation and availability*
+
+Locate the **Demo Standby Node** card. It lists stake and voting power even though its status is **Offline**. Record the displayed status and uptime separately when documenting a period of reduced availability.
 
 ## 8.7 Alert Review and Resolution
 
-A report is an independent review record. Before resolving it, verify its ID, origin, movement, and reason. An alert’s disappearance from a filtered list can result from an updated status or filter. Use history to confirm the outcome.
+When a notification arrives, identify the severity and the associated transaction. Use **Alerts** to retrieve the stored event and compare its original explanation with the current assessment. Sections 8.7.2 and 8.7.3 describe how to record a concern through the API and how an authorized operator can close a report.
+
+The notification in Figure 8.22 appeared during a second local test run. It reports a transfer value approximately 6.4 times the recent reference.
+
+![Temporary Critical alert with the original trigger, an Inspect link, and a dismissal control.](screenshots/figure-8-22-alert-notification.png)\
+*Figure 8.22: Incoming Critical alert notification*
+
+Select **Inspect** while the notification is visible. The console removes the notification after eight seconds or when the reviewer selects **Dismiss notification**. The report remains accessible through **Alerts**.
+
+Figure 8.23 shows the report opened by **Inspect**. The heading **Alert #9** identifies the stored report in this test database.
+
+![Read-only view of Alert 9 with an active Critical label, the original trigger, and a View transaction link.](screenshots/figure-8-23-notification-report.png)\
+*Figure 8.23: Individual report opened from a notification*
+
+Compare the explanation with the notification. Select **View transaction** to examine the associated movement or **All alerts** to return to the history. The read-only session provides no resolution control.
 
 ### 8.7.1 Find and Compare Reports
 
 Open **Alerts**. Select severity and resolution status, enter the UTC date range, and supply a full or partial transaction hash if needed. Select **Apply**. Use **Reset** to clear criteria and selection before beginning an unrelated investigation. The standard history page contains up to 50 reports.
 
-Compare the displayed reason heading with the original trigger and current model reason. Automatic reports show an **Original trigger** heading alongside **Latest ML assessment** when rescoring changed the explanation, whereas manual and legacy/unclassified reports display an **Alert reason** heading without distinguishing those two origins visually in the console. To compare exact **automatic**, **manual**, and **unknown** `alert_origin` values, inspect the `GET /api/v1/alerts` API response. Read the trigger first, then examine the current model reason when it differs. An `unknown` origin indicates insufficient evidence to classify the report. A manual report can retain a concern even if the model considers the movement Low.
+In the demonstration history in Figure 8.24, the Critical and High reports are active. The Medium report has already been resolved.
+
+![Alerts workspace with severity, status, date range, and hash filters above two active reports and one resolved report.](screenshots/figure-8-24-alert-history.png)\
+*Figure 8.24: Alert history with filtering controls and review states*
+
+The severity describes the reported risk. The status describes the review decision. Choose **Unresolved** to restrict the list to open items, then narrow the results by date or hash.
+
+Automatic reports identify the **Original trigger**. When rescoring changes the explanation, the console also displays the **Latest ML assessment**. Preserve both explanations in the investigation record. Manual reports and older reports of uncertain origin use the heading **Alert reason**.
+
+To distinguish these reports, inspect the `alert_origin` field returned by `GET /api/v1/alerts`. Its values are `automatic`, `manual`, and `unknown`. The last value indicates insufficient evidence to classify the report. A manual report can retain a concern even when the model assigns a Low risk score.
 
 For an exact search through the authenticated interface, use `GET /api/v1/alerts?alert_id=42` to retrieve the illustrative report numbered 42. Use `GET /api/v1/alerts?transaction_id=17` for all reports associated with the illustrative movement numbered 17. Substitute the actual IDs from the investigation. A hash search can return additional sibling movements.
 
+For the locally scored movement in Figure 8.16, **Inspect alerts** returns the result in Figure 8.25. Compare the hash and the 124-fold amount difference with the evidence in the drawer.
+
+![Read-Only Session indicator and one Critical alert returned by a transaction hash search.](screenshots/figure-8-25-read-only-alert-results.png)\
+*Figure 8.25: Filtered results in a read-only session*
+
+The **Read-Only Session** label explains why the reviewer can inspect the result but cannot select it for resolution. The page count applies to the current filters.
+
 ### 8.7.2 Record a Manual Concern
 
-An authenticated API client can submit a manual concern to `POST /api/v1/bridge/alert`. Supply the exact `transaction_hash` used for the intended movement, a `severity` of Medium, High, or Critical, and a concise `reason`. Check the intended key carefully when several payouts share a parent. The report resource can create a provisional movement if the submitted key is unknown.
+The console provides no manual entry form. An authenticated API client can submit a concern to `POST /api/v1/bridge/alert`. Supply the exact `transaction_hash` for the intended movement, a `severity` of Medium, High, or Critical, and a concise `reason`. Check the key carefully when several payouts share a parent. The service can create a provisional movement if the submitted key is unknown.
 
 Record the returned `alert_id` and retrieve that report through history. Verify the message and the associated movement. Keep the reason within 500 characters to preserve it in full. The report expresses an observation by the reporter. It does not change the model score or establish that the network included a transfer.
 
@@ -4947,7 +2833,28 @@ Record the returned `alert_id` and retrieve that report through history. Verify 
 
 For one report, confirm that Profile grants resolution permission. Open the intended alert and select **Resolve**. Query the resolved history or reopen the exact report to confirm the final status. A closed report remains part of the audit record.
 
+In the demo session, select **Inspect** beside the High alert on **Overview**. Figure 8.26 shows the individual report for the bridge transfer examined in Section 8.6.1.
+
+![Demo Alert 902 with a High severity label, the sender activity trigger, and a Resolve button.](screenshots/figure-8-26-single-alert-resolution.png)\
+*Figure 8.26: Individual alert with the operator resolution control*
+
+Verify **Alert #902**, the abbreviated hash, and the sender activity explanation before selecting **Resolve**. For the batch exercise below, leave both sample reports open or start a fresh demonstration session.
+
 For a batch, select the intended open reports individually or use **Select All Unresolved** for the displayed results. Review the selection count and the underlying movement IDs. Select **Resolve Selected** only after confirming the group. Refresh history and verify that unrelated reports remain open. A concurrent operator may already have closed some selected records.
+
+Figure 8.27 shows the selection immediately before the operator resolves the two open demonstration reports.
+
+![Two checked alerts under the Unresolved filter and a Resolve Selected button showing a count of two.](screenshots/figure-8-27-batch-selection.png)\
+*Figure 8.27: Selection of two unresolved reports*
+
+The selected count should equal the number of reports reviewed. Clear the checkbox beside any report that requires further investigation. Recheck the count after changing the selection.
+
+Set **Status** to **Resolved** and apply the filter. Figure 8.28 shows the two newly closed reports alongside the previously resolved Medium report.
+
+![Resolved filter with the Critical, High, and Medium reports retained in the history.](screenshots/figure-8-28-resolved-history.png)\
+*Figure 8.28: Resolved history after the demonstration batch operation*
+
+Match each selected report to its retained transaction identifier. In this example, the High report still displays its original score of 74.5 after closure.
 
 Closing a review does not reverse a transaction or lower the current model score. A dismissed live notification also does not establish that the underlying report was resolved. If status is uncertain after a connection loss, retrieve the report before repeating an action.
 
@@ -4971,7 +2878,28 @@ Table 8.5 provides diagnostic steps for common operating conditions. Start with 
 | A partial hash returns unexpected reports. | Compare the movement and alert IDs for the matching records. | Use the movement drawer or an exact ID query to isolate the required record. |
 | Charts are empty after first startup. | Check the initial checkpoint, current feed state, and date range. | Allow new observations to accumulate and record the earliest covered height. |
 
+If the browser cannot find a compatible wallet, the message in Figure 8.29 appears below **Connect wallet**.
+
+![Connect wallet control with a message that no wallet was found.](screenshots/figure-8-29-wallet-warning.png)\
+*Figure 8.29: Wallet connection warning in live mode*
+
+Check that the intended wallet extension is available to the current browser profile. Once the wallet is available, return to Section 8.4 and request a fresh sign-in challenge.
+
+Figure 8.30 shows the warning displayed when the console cannot reach the ValiGuard API. This condition differs from the unavailable QIE provider shown in Figure 8.2.
+
+![Warning that the ValiGuard API is offline, with a Retry button at the right.](screenshots/figure-8-30-api-offline.png)\
+*Figure 8.30: Service availability warning and retry control*
+
+Check the application service and its health endpoint. Select **Retry** after connectivity returns, then confirm the feed indicators before resuming an investigation.
+
 Select **Contact support** to open `/contact`. Enter a reply email and a description of the operation, mode, UTC time, and observed error. Include the relevant nonsecret identifiers when appropriate. If an email destination is configured, **Open email draft** prepares a message in the local email client. Otherwise, **Copy support request** copies the text for use in the appropriate support channel. The page does not automatically send the request.
+
+The example in Figure 8.31 identifies the selected mode, the action, the UTC time, and the help requested. The installation has no configured support mailbox.
+
+![Support page with a reply email, a description of a paused feed, a Copy support request button, and a Back to overview link.](screenshots/figure-8-31-contact-support.png)\
+*Figure 8.31: Contact support page with a sample request*
+
+Replace the example address with an appropriate reply address. After selecting **Copy support request**, paste the text into the intended support channel and review it before sending.
 
 If clipboard access is unavailable, select and copy the text manually. Review the request for private configuration values, wallet recovery information, session tokens, and credentials before sharing it. Use **Back to overview** to return to monitoring.
 
@@ -4993,13 +2921,13 @@ An early design can treat a transaction hash as a convenient common key. The dif
 
 ## 9.1 Lessons from Requirements and Design
 
-The most consequential requirements describe what must stay unchanged while new information arrives. An assessment may change without changing the identity of the movement. A review may close without changing execution. An unavailable source may reduce confidence in coverage without changing a previously confirmed outcome.
+The six proposal functions depend on consistent treatment of evidence as it changes. Reassessment can change a score while the movement keeps its identity. A later drop in risk can close an alert while the original explanation remains relevant to a historical audit. These observations informed the design of the data model and tests.
 
 ### 9.1.1 Choose the Correct Unit of Analysis
 
 Counting every observation would overstate traffic whenever a pending entry reappeared in a block. Counting only parent hashes would conceal individual token payouts. The project needs both levels. Movement-level identity supports investigation, while parent-level grouping supports network traffic measurement.
 
-The same distinction applies to alerts. A reviewer can submit a valid concern about an event that already has an automatic report. Treating the movement ID as an alert ID would make it difficult to close one concern without affecting the other. Stable identifiers are therefore a functional requirement with consequences for the user interface, database, and tests.
+The same distinction applies to alerts. The transfer that exceeded a threshold and the alert that recorded that decision have different identities. Storing both identifiers is a design choice that supports the historical analysis specified in FR-06. It allows the interface, database queries, and tests to agree on which event a reviewer selected.
 
 ### 9.1.2 Specify the Meaning of Missing Evidence
 
@@ -5037,7 +2965,7 @@ A future evaluation should pair model results with independently reviewed cases.
 
 ## 9.3 Future Enhancements
 
-The proposed enhancements are ordered by their contribution to reliable measurement and investigation. Each proposal includes a way to judge progress. None of the proposed capabilities is assumed in the evaluation reported in Chapter 5.
+The following research directions concern future measurement and investigation. They fall outside the six functional requirements in Table 2.3 and the acceptance scenarios in Table 5.6. Each direction identifies evidence that could inform a future decision about scope.
 
 ### 9.3.1 Coverage, Provenance, and Recovery
 
@@ -5124,6 +3052,8 @@ Swende, M. H., & Johnson, N. (2016, January 20). *ERC-191: Signed data standard*
 
 Tenderly. (n.d.). *Simulation company for onchain operations*. Retrieved December 13, 2026, from [https://tenderly.co/](https://tenderly.co/)
 
+ValiGuard AI Project Team. (2025). *Anomaly detection & real-time security monitoring for blockchain* [Final year project proposal]. Department of Software Engineering, The University of Lahore.
+
 ValiGuard AI Project Team. (2026). *ValiGuard AI: Anomaly detection and real-time security monitoring for blockchain* (Revision 81522cf) [Computer software, project documentation, and evaluation data]. Department of Software Engineering, The University of Lahore.
 
 Vogelsteller, F., & Buterin, V. (2015, November 19). *ERC-20: Token standard* (Ethereum Improvement Proposal No. 20). Ethereum Improvement Proposals. [https://eips.ethereum.org/EIPS/eip-20](https://eips.ethereum.org/EIPS/eip-20)
@@ -5136,111 +3066,41 @@ Xu, J., Wang, C., & Jia, X. (2023). A survey of blockchain consensus protocols. 
 
 ## Appendix B: Index
 
-The index uses numbered sections as locators so that references remain valid when diagrams are resized or the document is repaginated. A locator prefixed by a requirement or use case code identifies a specific contract in addition to its section.
+The index lists 25 key topics in alphabetical order. Section, figure, and table numbers remain valid when pagination changes. Each functional requirement is identified by its FR code.
 
 ### A–C
 
-- **Account balance.** Sections 3.4.21, 4.5.21, and 8.4.
-- **Activity diagrams.** Section 4.5 and Table 4.9.
-- **Alert history.** FR-15, Sections 3.4.15, 4.5.15, and 8.7.1.
-- **Alert origin.** Sections 4.2.2, 4.7.15, and 8.7.1.
-- **Alert resolution.** UC-18, Sections 4.5.18, 4.6.18, and 8.7.3.
-- **Analytics.** Sections 4.5.14, 4.6.14, and 8.6.3.
-- **Anomaly detection.** Sections 2.1.3, 4.5.8, 5.5.1, and 6.3.
-- **Application programming interface.** Sections 2.2.1, 4.9, and 6.4.2.
+- **Anomaly detection.** FR-03 and Sections 2.1.3, 4.5.3, 5.5.1, and 6.3.
 - **Architecture.** Section 4.1 and Figure 4.1.
-- **Asset identity.** Sections 3.4.5, 4.5.5, 4.5.7, and 6.3.1.
-- **Authentication.** FR-16, Sections 4.6.16, 6.4.2, and 8.4.
-- **Automatic alerts.** Sections 3.4.9, 4.5.9, and 5.3.3.
-- **Baseline, asset-specific.** Sections 2.1.3, 4.5.7, and 8.6.2.
+- **Automatic alerts.** FR-04 and Sections 3.4.4, 4.5.4, and 5.3.3.
 - **Black box testing.** Section 5.3.
-- **Block checkpoints.** Sections 2.2.5, 4.3.2, 6.2.3, and 8.3.3.
-- **Boundary value analysis.** Section 5.3.2 and Table 5.3.
-- **Bridge attribution.** Sections 1.9, 4.5.14, and 8.6.3.
-- **Broadcast, signed transaction.** FR-22 and Sections 4.5.22 and 4.6.22.
 - **Class diagram.** Section 4.4 and Figure 4.5.
-- **Collaboration diagrams.** Section 4.7.
-- **Competitive analysis.** Sections 1.6 and 1.7.
-- **Component diagram.** Section 4.9 and Figure 4.77.
-- **Configuration.** Sections 4.10, 8.2.2, and 8.2.3.
-- **Confusion matrix.** Section 5.5.1 and Table 5.8.
-- **Coverage, network observations.** Sections 1.4, 5.5.3, and 9.3.1.
-- **Coverage, structural testing.** Sections 5.4.2–5.4.4.
-- **Cyclomatic complexity.** Section 5.4.1.
 
 ### D–H
 
-- **Data dictionary.** Section 4.2.2 and Tables 4.1–4.7.
+- **Dashboard visualization.** FR-05 and Sections 3.4.5, 4.6.5, and 8.6.
 - **Data flow diagrams.** Sections 4.3.1 and 4.3.2.
-- **Database migration.** Sections 4.2.3, 6.4.1, and 8.3.
-- **Decision table testing.** Section 5.3.3.
-- **Demonstration mode.** UC-23 and Sections 4.5.23 and 8.3.1.
-- **Deployment diagram.** Section 4.10 and Figure 4.78.
-- **Detector adapter.** Sections 2.3.2, 4.4, and 6.3.2.
-- **EIP-191 signing.** Sections 2.2.5, 4.6.16, and 8.4.
 - **Entity relationships.** Sections 4.2.1 and 4.2.2.
-- **Equivalence partitions.** Section 5.3.1.
-- **ERC-20 transfers.** Sections 4.5.5 and 6.2.2.
-- **Evaluation dataset.** Sections 5.5.1, 6.3.2, and 7.3.
-- **EVM receipts.** Sections 4.3.2, 4.5.4, and 4.5.5.
-- **Execution status.** Sections 4.8.1, 5.3.4, and 8.6.1.
-- **False positives.** Sections 2.1.3, 5.5.1, and 7.3.
-- **Feature extraction.** Sections 4.5.7, 4.6.7, and 6.3.1.
-- **Feed health.** FR-03 and Sections 4.5.3 and 8.8.
 - **Functional requirements.** Section 2.3.1 and Table 2.3.
 - **Gap analysis.** Section 1.8.
-- **Hardware requirements.** SR-01 and Section 2.3.2.
-- **Historical reference.** Sections 4.5.7 and 8.6.2.
+- **Historical analysis and auditing.** FR-06 and Sections 3.4.6, 4.6.6, and 8.7.1.
 
 ### I–P
 
-- **IBC messages.** Sections 2.1.2, 4.5.5, and 4.5.6.
-- **Inference latency.** Sections 2.3.2, 5.5.2, and 9.2.2.
-- **Installation.** Sections 8.2.1 and 8.2.3.
-- **Isolation Forest.** Sections 4.5.8, 5.5.1, and 6.3.1.
-- **JSON Web Token.** Sections 2.3.2, 4.5.16, and 6.4.2.
-- **Manual reports.** FR-17 and Sections 4.6.17 and 8.7.2.
-- **Mempool.** Sections 2.1.3, 4.5.4, and 6.2.2.
-- **Model recovery.** Sections 3.4.8, 4.5.8, and 5.6.
-- **Movement identity.** Sections 1.5, 4.2.2, 4.5.6, and 9.1.1.
-- **Network traffic.** Sections 4.5.14 and 8.6.3.
-- **Node orchestration.** Sections 3.4.1, 3.4.2, 6.2.1, and 8.2.3.
-- **Non-functional requirements.** Section 2.3.2 and Table 2.5.
-- **Operator permissions.** Sections 4.7.18, 8.1, and 8.4.
-- **Original trigger.** Sections 4.5.11, 8.6.2, and 9.1.3.
-- **Parent transaction.** Sections 1.4, 2.1.3, and 4.5.14.
-- **Path coverage.** Section 5.4.4.
-- **Paused feed.** Sections 4.5.12, 4.6.12, and 8.6.1.
+- **Isolation Forest.** Sections 4.5.3, 5.5.1, and 6.3.1.
+- **JSON Web Token.** Sections 2.1.3 and 6.4.2.
+- **Mempool.** FR-02 and Sections 2.1.3, 4.5.2, and 6.2.2.
+- **Node orchestration.** FR-01 and Sections 3.4.1, 4.5.1, 6.2.1, and 8.2.3.
+- **Operator permissions.** Sections 8.1 and 8.4.
 - **Performance testing.** Section 5.5.
-- **PostgreSQL.** Sections 2.3.2, 4.10, and 6.4.1.
-- **Precision and recall.** Sections 5.5.1 and 7.3.
-- **Profile.** Sections 8.4 and 8.5.
 
 ### Q–Z
 
 - **QIE Network V3.** Sections 1.2, 2.1.2, and 6.2.
-- **QIE news.** Sections 2.2.2 and 8.5.
-- **Rate limits.** Sections 2.3.2 and 5.5.3.
-- **Regression testing.** Section 5.8.
-- **Requirements traceability.** Sections 4.11 and 5.3.5.
-- **Risk score.** Sections 4.5.8, 4.5.10, and 8.6.2.
+- **Risk score.** Sections 4.5.3, 4.5.4, and 8.6.2.
 - **Sequence diagrams.** Section 4.6.
-- **Severity thresholds.** Sections 4.5.10, 5.3.2, and 5.4.
-- **Socket.IO.** Sections 4.5.20, 4.9, and 6.4.2.
-- **Software quality assurance.** Sections 5.1 and 5.2.
-- **State transitions.** Sections 4.8 and 5.3.4.
-- **Stress testing.** Section 5.6.
-- **Support requests.** Section 8.8.
-- **Synchronization.** Sections 4.5.2, 4.8.2, and 8.2.3.
-- **System testing.** Section 5.7.
-- **Tendermint.** Sections 2.1.3, 4.3.2, and 6.2.1.
-- **Token precision.** Sections 4.5.5, 5.3.1, and 8.8.
-- **Transaction details.** Sections 4.6.12 and 8.6.1.
-- **Troubleshooting.** Section 8.8.
-- **Unscored movements.** Sections 4.5.8, 5.3.1, and 8.6.2.
+- **Transaction details.** Sections 4.6.5 and 8.6.1.
 - **Use case testing.** Section 5.3.5.
-- **Validator voting power.** Sections 4.5.13, 4.7.13, and 8.6.3.
-- **Wallet watchlist.** Sections 4.5.8, 6.3.3, and 8.6.2.
-- **Webhook delivery.** Sections 4.5.20 and 4.7.20.
+- **Validator voting power.** Section 8.6.3.
 - **White box testing.** Section 5.4.
-- **WSL.** Sections 2.2.4 and 8.2.3.
+- **Zero-value calls.** Sections 4.5.3 and 6.3.3.
